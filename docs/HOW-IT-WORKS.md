@@ -50,8 +50,11 @@ They come from a real 50-image run:
 7. **Collect**: for every new image tile, click *Reuse prompt*, read the composer text, clear it, and match the
    text to an open item (exact match after whitespace normalisation; fallback: word-bigram similarity ≥ 0.92).
    Unmatched tiles are someone else's and get ignored. Matched tiles are downloaded with right-click →
-   *Download* → *original size* into `<run>/.inbox` (Chrome's download folder is set over CDP for this
+   *Download* → the wanted size (1K, 2K or 4K) into `<run>/.inbox` (Chrome's download folder is set over CDP for this
    profile), then renamed to `<id>-<name>.<ext>`.
+   For 2K/4K, Flow upscales first (seen: about 10 s for 2K, 30 s for 4K). The tool handles one image at a time and waits
+   for the file or for *"Upscaling failed!"* (max 5 min). It tries 3 times, then saves the 1K original. Files are
+   checked by media id and size in their name, so a late upscale never lands on the wrong image.
 8. Items of the batch that are not done are marked failed. If any tile failed: reload the page, cool down
    20–30 s (60–90 s after *"unusual activity"*). If two batches in a row lost half or more, **stop**.
 9. Pause 8–15 s, next batch. At the end write `index.html` and print the `RESULT` line.
@@ -59,7 +62,8 @@ They come from a real 50-image run:
 ## Chrome
 
 - Real Google Chrome, started with `--user-data-dir=<dedicated profile>` and `--remote-debugging-port=9333`.
-  If something already listens on the port, the tool connects to it instead of starting a new Chrome.
+  If something already listens on the port, the tool connects to it instead of starting a new Chrome, asks which
+  profile it uses (`SystemInfo.getInfo`), and stops before touching any page if it is not the Flow profile.
 - Chrome (since v136) ignores remote debugging on the default profile, so a separate profile is required anyway.
   It also keeps the automation away from your personal browsing data.
 - Playwright connects with `connectOverCDP`. Only `playwright-core` is needed (no bundled browsers).

@@ -20,9 +20,21 @@ On error the process exits with code 1 and prints `ERROR <message>` plus `RESULT
 Installs `playwright-core` into `~/.flow-agent/runtime` (skipped if it is already resolvable, e.g. after `npm install`).
 No browser is downloaded.
 
+### `install codex | antigravity | all | project` or `install --dir <folder>`
+Copies the skill, named `google-flow-images`, into an agent's skills folder and installs `playwright-core` into
+`~/.flow-agent/runtime` if it is missing. Run it again to update. It never replaces a folder that is not this skill.
+Claude Code uses the plugin instead. `RESULT {ok, installed[]}`
+
+| Target | Skills folder |
+| --- | --- |
+| `codex` | `~/.agents/skills` |
+| `antigravity` | `~/.gemini/config/skills` |
+| `all` | both of the above |
+| `project` | `./.agents/skills` (current project only) |
+
 ### `doctor [--launch]`
 Reports `node`, `playwright`, `chrome` (path), `config` (path or null), `chromeRunning`, `signedIn`, `inProject`,
-`url`, `composer` (current settings pill, e.g. `🍌 Nano Banana 2.1 crop_9_16 x1`), `ready`, and `next` (what to do).
+`url`, `composer` (current settings pill, e.g. `🍌 Nano Banana 2.1 crop_9_16 x1`), `ready`, and `next` (what to do). `error` is set when it cannot use the browser on the port.
 Without `--launch` it does not start Chrome.
 
 ### `login`
@@ -33,7 +45,7 @@ Opens the project from the config (or the flag) and reports the composer setting
 
 ### `init [options]`
 Writes `flow-images.config.json` in the current folder (or `--config <file>`) from defaults + options:
-`--topic --out --project --aspect --model --quality --batch --attempts --port --profile`.
+`--topic --out --project --aspect --model --quality --size --batch --attempts --port --profile`.
 
 ### `config`
 Prints `{ path, config }` after applying options.
@@ -42,9 +54,11 @@ Prints `{ path, config }` after applying options.
 Generates every item of `<run-dir>/prompts.json` in batches; resumable. On a resumed run it returns to the Flow
 project stored in `manifest.json`. `--retry` gives items that used up their attempts a fresh set.
 
-`RESULT {runDir, project, total, done, failed[], pending[], batches, gallery, stopped}`:
+`RESULT {runDir, project, total, done, failed[], pending[], undownloaded[], notUpscaled[], batches, gallery, stopped}`:
 - `failed`: ids that used all attempts
 - `pending`: ids not done but with attempts left (e.g. the run was stopped)
+- `undownloaded`: ids that exist in Flow but could not be downloaded; run `collect`, they are not generated again
+- `notUpscaled`: ids saved at another size because the 2K/4K upscale failed; run `upscale` to retry
 - `stopped`: null, or why it stopped early (e.g. two batches in a row mostly failed)
 
 ### `batch <run-dir>`
@@ -52,6 +66,11 @@ Like `run` but at most one batch.
 
 ### `collect <run-dir>`
 Downloads finished images that belong to the run (matched by prompt) without submitting anything.
+
+### `upscale <run-dir> --size 2K|4K`
+Downloads the run's finished images again at 2K or 4K, one at a time. Generates nothing and keeps the 1K files; new
+files get a `-2k` / `-4k` suffix. Stops after 2 images in a row fail.
+`RESULT {runDir, size, saved, failed[], notUpscaled[], stopped, gallery}`
 
 ### `gallery <run-dir>`
 Rebuilds `<run-dir>/index.html` from `manifest.json`.
@@ -69,6 +88,7 @@ Does not start Chrome. Use it to update selectors after a Flow UI change.
 | `--aspect <ratio>` | `9:16`, `16:9`, `1:1`, `4:3`, `3:4` |
 | `--model <name>` | e.g. `"Nano Banana 2.1"` (exact label preferred; partial match as fallback) |
 | `--quality <q>` | `Low`, `Medium`, `High` |
+| `--size <s>` | Download size: `1K` (default), `2K`, `4K` |
 | `--batch <n>` | Prompts per batch, 1–20 (default 10) |
 | `--attempts <n>` | Tries per prompt (default 3) |
 | `--port <n>` | Chrome remote-debugging port (default 9333) |
@@ -98,7 +118,7 @@ the file name. A plain array of strings or objects is accepted too. Identical pr
 }
 ```
 
-`status`: `pending` → `submitted` → `done` | `failed`. Delete an item's entry to regenerate it.
+`status`: `pending` → `submitted` → `done` | `failed`, or `rendered` (exists in Flow, download failed). `size` is the saved size. Delete an item's entry to regenerate it.
 
 ## Environment variables
 

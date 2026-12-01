@@ -19,6 +19,20 @@ that profile and retry. Or pick another port: `--port 9334` (and use it consiste
 The Flow Chrome uses your system's network settings. If Flow is not available in your region, use a system-wide
 VPN. Chrome flags such as `--proxy-server` are not added by the tool.
 
+**`Port … belongs to a browser that is not the Flow Chrome`**
+Another program is using the same debugging port. The tool stops before touching its pages. Close that program, or
+use another port (`--port 9444`, or `cdpPort` in the config). If you changed `chromeProfile`, close the old Flow window.
+
+## After installing
+
+**The agent does not find the skill**
+Start a new session. Check that `google-flow-images/SKILL.md` is in the agent's skills folder
+([locations](CLI.md#commands)). If your Antigravity version uses the older folder, run
+`install --dir ~/.gemini/antigravity/skills`.
+
+**The agent says network access, Chrome or `~/.flow-agent` is blocked**
+Its sandbox is blocking the command. Approve the command when the agent asks.
+
 ## Sign-in
 
 **`Not signed in`**
@@ -43,6 +57,10 @@ dialog is open, close it and re-run. Otherwise see [fixing UI changes](../plugin
 **Images are generated but not saved**
 `flow-agent collect <run-dir>` downloads finished images without submitting anything. If it saves nothing, the
 *Reuse prompt* button or the download menu changed; run `flow-agent inspect --shot ui.png`.
+
+**Some images were saved at 1K instead of 2K/4K**
+Flow could not upscale them. Their ids are in `notUpscaled`. Run `flow-agent upscale <run-dir> --size 4K` (or `2K`)
+later; nothing is generated again.
 
 **Wrong aspect ratio or model**
 Set `aspectRatio` / `model` in the config. `model` must match a label Flow shows; the error lists the options.
