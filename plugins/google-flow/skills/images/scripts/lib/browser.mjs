@@ -54,6 +54,25 @@ export async function launchChrome({ port, profile, url = FLOW_URL }) {
   throw new Error(`Chrome started but its debugging port ${port} never answered. Close other Chrome windows that use the same profile and retry.`);
 }
 
+// Does this Chrome command line use `profile` as its user data dir? (Windows quotes the path, macOS/Linux do not.)
+export function usesProfile(commandLine, profile) {
+  const norm = (s) => {
+    const t = s.replace(/"/g, "").replace(/\\/g, "/").replace(/\/+$/, "");
+    return process.platform === "win32" ? t.toLowerCase() : t;
+  };
+  return `${norm(commandLine)} `.includes(`--user-data-dir=${norm(profile)} `);
+}
+
+// Another program may be using the same debugging port. Never touch a browser that is not the Flow Chrome.
+async function assertFlowChrome(browser, { port, profile }) {
+  const cdp = await browser.newBrowserCDPSession();
+  const info = await cdp.send("SystemInfo.getInfo").catch(() => null);
+  await cdp.detach().catch(() => {});
+  if (!info || !usesProfile(info.commandLine ?? "", profile)) {
+    throw new Error(`Port ${port} belongs to a browser that is not the Flow Chrome (profile ${profile}). Close that program, or use another port, e.g. --port 9444.`);
+  }
+}
+
 // Returns { browser, context, page } where page is a Flow tab (opened if needed).
 export async function connect({ port, profile, launch = true }) {
   if (!(await cdpUp(port))) {
@@ -62,6 +81,7 @@ export async function connect({ port, profile, launch = true }) {
   }
   const { chromium } = await loadPlaywright();
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+  await assertFlowChrome(browser, { port, profile });
   const context = browser.contexts()[0];
   if (!context) throw new Error("Chrome has no browser context. Close the Flow Chrome window and retry.");
   let page = context.pages().find((p) => FLOW_PAGE.test(p.url()));

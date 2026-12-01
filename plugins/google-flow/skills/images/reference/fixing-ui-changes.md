@@ -21,7 +21,9 @@ window, or with a tiny Playwright snippet) and run `inspect` again while it is o
 | `Flow has no "9:16" option` | Aspect radio labels changed (they carry icon ligatures like `crop_9_16 9:16`) | aspect regex in `ensureSettings` |
 | `Model "…" not found` | Model renamed — the error lists the available ones; update the config | config `model` |
 | `did not accept the prompt` | Composer box or Start button renamed | `composer`, `startButton` |
-| `Tile menu has no Download item` | Context-menu labels changed (the error lists what was offered) | `downloadItem`, `originalSize` |
+| `Tile menu has no Download item` | Context-menu labels changed (the error lists what was offered) | `downloadItem` |
+| `Download menu has no 2K option` | Size labels in the Download submenu changed | `sizeItem` |
+| A failed upscale is only noticed after 5 min | The failure message changed | `snackbar`, `upscaleFailed` |
 | Images never saved, prompts not matched | "Reuse prompt" button renamed | `reusePrompt` |
 | Never finishes waiting | Progress no longer shown as `NN%` on tiles | `progress` |
 | `Not signed in` while signed in | Account button label changed | `account` |

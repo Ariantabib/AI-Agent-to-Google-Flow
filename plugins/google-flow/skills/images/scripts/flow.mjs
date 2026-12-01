@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // flow-agent — batch image generation in Google Flow, driven through your own signed-in Chrome.
 // Run `node flow.mjs help` for commands. Docs: https://github.com/Ariantabib/AI-Agent-to-Google-Flow
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connect, cdpUp, findChrome } from "./lib/browser.mjs";
+import { TARGETS, installSkill } from "./lib/install.mjs";
 import { log, result } from "./lib/log.mjs";
 import { CONFIG_NAME, FLOW_URL, HOME, RUNTIME_DIR } from "./lib/paths.mjs";
-import { installRuntime, playwrightAvailable } from "./lib/playwright.mjs";
+import { installRuntime, playwrightAvailable, runtimeEntry } from "./lib/playwright.mjs";
 import { DEFAULTS, loadConfig, loadManifest, loadPrompts, saveConfig } from "./lib/project.mjs";
 import { writeGallery } from "./lib/gallery.mjs";
 import { describePage, gotoProject, inProject, isSignedIn, readComposerSettings } from "./lib/ui.mjs";
-import { run } from "./lib/runner.mjs";
+import { run, upscaleRun } from "./lib/runner.mjs";
 
 const HELP = `flow-agent — batch image generation in Google Flow
 
@@ -18,6 +19,7 @@ Usage: node flow.mjs <command> [run-dir] [options]
 
 Commands
   setup                 Install the one dependency (playwright-core) into ${RUNTIME_DIR}
+  install <agent>       Install the skill for codex | antigravity | all | project (or --dir <skills folder>)
   doctor                Check Node, Chrome, sign-in and the open Flow project (add --launch to start Chrome)
   login                 Open the dedicated Flow Chrome window so you can sign in to Google
   open                  Open the Flow project from the config (or --project) and report its state
@@ -26,6 +28,7 @@ Commands
   run <run-dir>         Generate every prompt in <run-dir>/prompts.json, batch by batch (resumable)
   batch <run-dir>       Same as run, but only one batch
   collect <run-dir>     Download finished images of the run without submitting anything
+  upscale <run-dir>     Download the run's finished images again at --size 2K or 4K (generates nothing)
   gallery <run-dir>     Rebuild <run-dir>/index.html
   inspect               Dump Flow's current buttons/radios/tiles (and --shot <file.png>) to fix UI changes
 
@@ -35,6 +38,7 @@ Options
   --aspect <ratio>      9:16 | 16:9 | 1:1 | 4:3 | 3:4
   --model <name>        Flow model label, e.g. "Nano Banana 2.1"
   --quality <q>         Low | Medium | High
+  --size <s>            Download size: 1K (original, default) | 2K | 4K (Flow upscales first)
   --batch <n>           Prompts per batch (default 10)
   --attempts <n>        Tries per prompt before giving up (default 3)
   --retry               Give items that ran out of attempts a fresh set of tries
@@ -42,6 +46,7 @@ Options
   --out <dir>           Output folder (init)
   --port <n>            Chrome remote-debugging port (default 9333)
   --profile <dir>       Chrome profile folder (default ${join(HOME, "chrome-profile")})
+  --dir <folder>        install: any other agent's skills folder
   --launch              doctor: start Chrome if it is not running
   --shot <file.png>     inspect: also save a screenshot
 `;
@@ -72,6 +77,7 @@ function resolvedConfig() {
     aspectRatio: flag("aspect"),
     model: flag("model"),
     quality: flag("quality"),
+    downloadSize: flag("size"),
     batchSize: flag("batch", Number),
     maxAttempts: flag("attempts", Number),
     cdpPort: flag("port", Number),
@@ -80,6 +86,8 @@ function resolvedConfig() {
     outputDir: flag("out", (v) => resolve(v)),
   };
   for (const [k, v] of Object.entries(over)) if (v !== undefined) config[k] = v;
+  config.downloadSize = String(config.downloadSize ?? "1K").toUpperCase();
+  if (!["1K", "2K", "4K"].includes(config.downloadSize)) throw new Error("downloadSize must be 1K, 2K or 4K.");
   if (!(config.batchSize >= 1 && config.batchSize <= 20)) throw new Error("batchSize must be between 1 and 20.");
   return { path, config };
 }
@@ -118,6 +126,25 @@ async function main() {
       return;
     }
 
+    case "install": {
+      const custom = typeof args.dir === "string" ? args.dir : null;
+      const names = target === "all" ? ["codex", "antigravity"] : target ? [target] : [];
+      const unknown = names.find((n) => !Object.hasOwn(TARGETS, n));
+      if (unknown || (!names.length && !custom)) {
+        throw new Error("Usage: install codex | antigravity | all | project, or install --dir <skills folder>. For Claude Code, install the plugin (see the README).");
+      }
+      const installed = [...names.map((n) => TARGETS[n]()), ...(custom ? [custom] : [])].map((dir) => installSkill(dir));
+      for (const dir of installed) log(`installed ${dir}`);
+      // The copied skill cannot see this package's node_modules (e.g. under npx), so it needs the shared runtime.
+      if (!existsSync(runtimeEntry())) {
+        log(`installing playwright-core into ${RUNTIME_DIR} …`);
+        installRuntime();
+      }
+      log("Restart the agent, then ask it for images in Google Flow.");
+      result({ ok: true, installed });
+      return;
+    }
+
     case "doctor": {
       const { path, config } = resolvedConfig();
       const node = Number(process.versions.node.split(".")[0]);
@@ -135,14 +162,18 @@ async function main() {
         composer: null,
       };
       if (report.playwright && (report.chromeRunning || args.launch)) {
-        const { page } = await connect({ port: config.cdpPort, profile: config.chromeProfile });
-        report.chromeRunning = true;
-        report.url = page.url();
-        report.signedIn = await isSignedIn(page);
-        report.inProject = inProject(page);
-        report.composer = report.inProject ? await readComposerSettings(page) : null;
+        try {
+          const { page } = await connect({ port: config.cdpPort, profile: config.chromeProfile });
+          report.chromeRunning = true;
+          report.url = page.url();
+          report.signedIn = await isSignedIn(page);
+          report.inProject = inProject(page);
+          report.composer = report.inProject ? await readComposerSettings(page) : null;
+        } catch (e) {
+          report.error = e.message;
+        }
       }
-      const next = [];
+      const next = report.error ? [report.error] : [];
       if (!report.nodeOk) next.push("Install Node.js 20 or newer");
       if (!report.playwright) next.push("node flow.mjs setup");
       if (!report.chrome) next.push("Install Google Chrome (or set FLOW_AGENT_CHROME)");
@@ -198,7 +229,7 @@ async function main() {
       const { config } = resolvedConfig();
       const items = loadPrompts(runDir);
       const manifest = loadManifest(runDir, items);
-      if (args.retry) for (const it of items) if (manifest.items[it.id].status !== "done") manifest.items[it.id].attempts = 0;
+      if (args.retry) for (const it of items) if (!["done", "rendered"].includes(manifest.items[it.id].status)) manifest.items[it.id].attempts = 0;
       manifest.save();
       log(`${items.length} prompts, batch size ${config.batchSize}, run folder ${runDir}`);
       // A resumed run goes back to the Flow project it started in (so "new" never creates a second project).
@@ -217,6 +248,21 @@ async function main() {
       log(`done: ${summary.done}/${summary.total}${summary.stopped ? ` — stopped: ${summary.stopped}` : ""}`);
       log(`gallery: ${summary.gallery}`);
       result(summary);
+      return;
+    }
+
+    case "upscale": {
+      if (!target) throw new Error("Usage: node flow.mjs upscale <run-dir> --size 2K|4K");
+      const runDir = resolve(target);
+      const { config } = resolvedConfig();
+      if (config.downloadSize === "1K") throw new Error("Choose a size: --size 2K or --size 4K.");
+      const items = loadPrompts(runDir);
+      const manifest = loadManifest(runDir, items);
+      if (!manifest.project) throw new Error("This run has no Flow project yet. Use `run` first.");
+      const { browser, page } = await openSession(config, manifest.project);
+      const summary = await upscaleRun({ browser, page, items, manifest, runDir, size: config.downloadSize });
+      const gallery = writeGallery(runDir, items, manifest, { title: config.topic || "Flow images", aspectRatio: config.aspectRatio });
+      result({ runDir, size: config.downloadSize, ...summary, gallery });
       return;
     }
 

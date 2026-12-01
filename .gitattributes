@@ -1,0 +1,4 @@
+# LF everywhere, so the CLI's shebang works on macOS and Linux whatever the contributor's Git settings are.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

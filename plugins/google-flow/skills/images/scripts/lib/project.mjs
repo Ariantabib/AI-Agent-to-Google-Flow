@@ -10,6 +10,7 @@ export const DEFAULTS = {
   aspectRatio: null, // "9:16" | "16:9" | "1:1" | "4:3" | "3:4"; null keeps Flow's current setting
   model: null, // e.g. "Nano Banana 2.1"; null keeps Flow's current model
   quality: null, // "Low" | "Medium" | "High"; null keeps Flow's current setting
+  downloadSize: "1K", // "1K" (original) | "2K" | "4K" (upscaled by Flow before downloading)
   batchSize: 10,
   maxAttempts: 3,
   cdpPort: DEFAULT_PORT,

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PLAYWRIGHT_VERSION, RUNTIME_DIR } from "./paths.mjs";
 
-const runtimeEntry = () => join(RUNTIME_DIR, "node_modules", "playwright-core", "index.mjs");
+export const runtimeEntry = () => join(RUNTIME_DIR, "node_modules", "playwright-core", "index.mjs");
 
 export async function loadPlaywright() {
   try {

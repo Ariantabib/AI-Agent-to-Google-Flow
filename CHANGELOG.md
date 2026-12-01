@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0 (2026-12-01)
+
+- 2K and 4K downloads: `downloadSize` in the config or `--size`. Images are upscaled one at a time; the tool waits for
+  each file, notices *"Upscaling failed!"*, retries (3 tries), then saves the 1K original and reports it.
+- New command `upscale <run-dir> --size 2K|4K` for images that are already done.
+- New command `install`: adds the skill to Codex, Antigravity, one project, or any agent's skills folder. `npx` now
+  includes the whole skill, and `AGENTS.md` tells agents how to install it.
+- Safety: the tool stops if the browser on the debugging port is not the Flow Chrome.
+- Automatic tests (`npm test`) for upscale retries, the 1K fallback, failed downloads, the installer and the browser check.
+- English and Persian guides for every agent.
+- Fix: downloads could fail with *"Tile menu has no Download item"* because the tool did not wait for the menu.
+- Fix: an image whose download failed is no longer generated again (`undownloaded` in the result).
+- Downloads are checked by media id and size, and only taken once the file is complete.
+
 ## 1.0.0 (2026-11-22)
 
 First public release.

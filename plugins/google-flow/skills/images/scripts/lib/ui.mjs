@@ -1,6 +1,6 @@
 // Every Google Flow selector and UI action lives in this file. Flow's interface changes often; when something
-// breaks, run `node flow.mjs inspect`, compare with SEL below and fix it here. Last verified: 2026-11-22.
-import { existsSync, readdirSync, statSync } from "node:fs";
+// breaks, run `node flow.mjs inspect`, compare with SEL below and fix it here. Last verified: 2026-12-01.
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FLOW_URL } from "./paths.mjs";
 import { jitter, sleep } from "./log.mjs";
@@ -17,7 +17,9 @@ export const SEL = {
   newProject: /New project/i, // button on the Flow home page
   // Menu items carry their Material icon ligature in the accessible name, e.g. "download Download".
   downloadItem: /^(download\s*)?Download$/i,
-  originalSize: /original/i,
+  sizeItem: { "1K": /^\s*1K|original/i, "2K": /^\s*2K/i, "4K": /^\s*4K/i }, // "1K Original size", "2K Upscaled", …
+  snackbar: "mat-snack-bar-container", // shows "Upscaling your image…", then maybe "Upscaling failed!"
+  upscaleFailed: /upscal\w* failed/i,
   // Radio names also carry ligatures: "image Image", "crop_9_16 9:16", "x1".
   imageRadio: /(^|\s)Image$/,
   progress: /\b\d{1,3}%/,
@@ -231,30 +233,78 @@ export async function routeDownloads(browser, dir) {
 
 const finished = (dir) => readdirSync(dir).filter((f) => !/\.(crdownload|tmp)$/i.test(f));
 
-// Right-click → Download → original size. Returns the path of the new file in `inbox`.
-export async function downloadTile(page, mediaId, inbox) {
+// Flow names downloads <title>_<first 8 chars of the media id>[_2K|_4K].jpg. Checking both parts means an upscale
+// that arrives late can never be saved as another image, or as another size.
+function isDownloadOf(file, mediaId, size) {
+  const m = file.match(/_([0-9a-f]{8})(?:_(\dK))?(?: ?\(\d+\))?\.[a-z0-9]+$/i);
+  return !!m && m[1].toLowerCase() === mediaId.slice(0, 8).toLowerCase() && (m[2] ?? "1K").toUpperCase() === size;
+}
+
+export class UpscaleError extends Error {}
+
+async function closeMenus(page) {
+  for (let i = 0; i < 3 && (await page.getByRole("menuitem").first().isVisible().catch(() => false)); i++) {
+    await dismiss(page);
+    await pause(300, 500);
+  }
+}
+
+// Right-click → Download → size (1K = original, 2K/4K = upscaled by Flow first). Waits until this exact image
+// has arrived in `inbox`, or Flow reports that the upscale failed. Returns the path of the file.
+export async function downloadTile(page, mediaId, inbox, { size = "1K", onWait } = {}) {
+  const upscale = size !== "1K";
+  const arrived = () => finished(inbox).find((f) => isDownloadOf(f, mediaId, size) && statSync(join(inbox, f)).size > 0);
+  const early = arrived(); // a slow upscale from an earlier try may have landed meanwhile
+  if (early) return join(inbox, early);
+
+  // An old "Upscaling failed!" message must not be mistaken for this download's result.
+  const failure = page.locator(SEL.snackbar).filter({ hasText: SEL.upscaleFailed });
+  await failure.first().waitFor({ state: "hidden", timeout: 10_000 }).catch(() => {});
+
   const tile = tileById(page, mediaId);
-  const before = new Set(finished(inbox));
   await hover(page, tile);
   await tile.click({ button: "right" });
   const item = page.getByRole("menuitem", { name: SEL.downloadItem });
-  if (!(await item.isVisible({ timeout: 5000 }).catch(() => false))) {
-    const offered = await page.getByRole("menuitem").allInnerTexts().catch(() => []);
-    await dismiss(page);
-    throw new Error(`Tile menu has no Download item (offered: ${offered.map(normalize).join(" | ") || "nothing"})`);
+  const sizeItem = page.getByRole("menuitem", { name: SEL.sizeItem[size] }).first();
+  const offered = async () => (await page.getByRole("menuitem").allInnerTexts().catch(() => [])).map(normalize).join(" | ") || "nothing";
+  try {
+    // waitFor, not isVisible: isVisible() ignores its timeout and would give up before the menu has opened.
+    await item.waitFor({ state: "visible", timeout: 5000 }).catch(async () => {
+      throw new Error(`Tile menu has no Download item (offered: ${await offered()})`);
+    });
+    await item.hover();
+    await sizeItem.waitFor({ state: "visible", timeout: 2500 }).catch(() => item.click());
+    await sizeItem.waitFor({ state: "visible", timeout: 2500 }).catch(async () => {
+      throw new Error(`Download menu has no ${size} option (offered: ${await offered()})`);
+    });
+    await sizeItem.click();
+  } catch (e) {
+    await closeMenus(page);
+    throw e;
   }
-  await item.click();
-  const original = page.getByRole("menuitem", { name: SEL.originalSize }).first();
-  if (await original.isVisible({ timeout: 2500 }).catch(() => false)) await original.click();
-  for (let i = 0; i < 120; i++) {
+
+  const start = Date.now();
+  const limit = upscale ? 5 * 60_000 : 60_000;
+  let nextTick = 15_000;
+  let lastSize = 0, stable = 0;
+  while (Date.now() - start < limit) {
     await sleep(500);
-    const f = finished(inbox).find((x) => !before.has(x) && existsSync(join(inbox, x)) && statSync(join(inbox, x)).size > 0);
+    const f = arrived();
     if (f) {
-      await dismiss(page);
-      return join(inbox, f);
+      // Chrome may still be finishing the file: take it only once its size has stopped changing.
+      const bytes = statSync(join(inbox, f)).size;
+      stable = bytes === lastSize ? stable + 1 : 0;
+      lastSize = bytes;
+      if (stable >= 2) return join(inbox, f);
+      continue;
+    }
+    if (upscale && (await failure.first().isVisible().catch(() => false))) throw new UpscaleError(`Flow could not upscale to ${size}`);
+    if (Date.now() - start >= nextTick) {
+      onWait?.(Math.round((Date.now() - start) / 1000));
+      nextTick += 15_000;
     }
   }
-  await dismiss(page);
+  if (upscale) throw new UpscaleError(`The ${size} upscale did not arrive within ${limit / 60_000} min`);
   throw new Error("Download did not arrive within 60 s.");
 }
 

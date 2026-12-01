@@ -9,8 +9,8 @@ You drive Google Flow in a **dedicated Chrome window** (separate profile, signed
 `flow.mjs` CLI that ships with this skill. The CLI already enforces the batching rules; your job is setup,
 writing good prompts, running batches, and reporting.
 
-**Scripts:** `scripts/flow.mjs` inside this skill's base directory (shown as "Base directory for this skill"
-when the skill loads). Below, `FLOW` means `node "<base directory>/scripts/flow.mjs"`. Every command prints
+**Scripts:** `scripts/flow.mjs` inside this skill's base directory (Claude Code shows it as "Base directory for
+this skill"; in other agents it is the folder that contains this `SKILL.md`). Below, `FLOW` means `node "<base directory>/scripts/flow.mjs"`. Every command prints
 progress lines and ends with one `RESULT {json}` line — read that line.
 
 ## Rules (always)
@@ -38,6 +38,8 @@ FLOW doctor
 ```
 
 - `playwright: false` → run `FLOW setup` (installs one npm package into `~/.flow-agent/runtime`; no browser download).
+- `error` says the port belongs to another browser → never attach to it. Ask the user to close that program, or use
+  another port (`--port 9444`, saved as `cdpPort`).
 - `chrome: null` → ask the user to install Google Chrome (or set `FLOW_AGENT_CHROME`).
 - `chromeRunning: false` or `signedIn: false/null` → run `FLOW login`, then tell the user: *"A separate Chrome
   window opened on Google Flow. Sign in with your Google account there and tell me when you're done."* Wait for
@@ -56,9 +58,10 @@ user** — use the AskUserQuestion tool when available, otherwise ask in chat. A
 | `flowProject` | Which Flow project: the most recent one, a new one, or a specific project URL? | `latest` |
 | `aspectRatio` | 9:16 (vertical), 16:9, 1:1, 4:3 or 3:4? | ask |
 | `model` | Which model? (`FLOW open` shows the current one; Flow currently offers e.g. "Nano Banana 2.1", "Nano Banana Pro", "Nano Banana 2 Lite") | keep current |
+| `downloadSize` | Download at 1K (original), 2K or 4K? 2K/4K are upscaled by Flow one by one, so they take longer (seen: about 10 s per image for 2K, 30 s for 4K). | `1K` |
 | `batchSize` | Only if they bring it up. | `10` |
 
-Write it with `FLOW init --topic "…" --out "…" --project latest --aspect 9:16 --model "Nano Banana 2.1"`
+Write it with `FLOW init --topic "…" --out "…" --project latest --aspect 9:16 --model "Nano Banana 2.1" --size 1K`
 (run from the project root), or write the JSON file directly. Tell the user it's saved and can be edited.
 Add the output folder to `.gitignore` if the project is a git repo and the user agrees.
 
@@ -87,8 +90,10 @@ specific screens/characters…). Then write `prompts.json`:
 FLOW run "<run folder>"
 ```
 
-A batch of 10 takes about 2–3 minutes, so a 50-image run takes 15–25 minutes. In Claude Code, run it in the
-background and wait for the completion notification instead of polling. The run is **resumable**: if anything
+A batch of 10 takes about 2–3 minutes, so a 50-image run takes 15–25 minutes. 2K/4K downloads add to that. In Claude Code, run it in
+the background and wait for the completion notification instead of polling. In other agents, use a background
+command or the longest timeout; if the command is cut off, run it again and it resumes. If a sandbox blocks network
+access, Chrome or `~/.flow-agent`, ask the user to approve the command. The run is **resumable**: if anything
 interrupts it, run the same command again — finished images are kept, and images that finished in Flow
 meanwhile are collected first. `FLOW batch "<run folder>"` runs exactly one batch if the user wants to go step by step.
 
@@ -97,6 +102,9 @@ meanwhile are collected first. `FLOW batch "<run folder>"` runs exactly one batc
 From the `RESULT` line: images saved (`done`/`total`), failed ids, and the gallery path (`index.html` in the run
 folder — a grid of all images with their names; hovering shows each prompt). Offer to:
 - open the gallery,
+- if `notUpscaled` is not empty, say which images were saved at 1K and offer `FLOW upscale "<folder>" --size 2K|4K`,
+- if `undownloaded` is not empty, run `FLOW collect "<folder>"` (the images exist; never regenerate them),
+- upscale an existing run to 2K/4K (`FLOW upscale`; generates nothing),
 - retry failed ones later (`FLOW run "<folder>" --retry`),
 - make more variations of the styles they like (new run folder with those prompts).
 
@@ -104,6 +112,7 @@ folder — a grid of all images with their names; hovering shows each prompt). O
 
 | Command | What it does |
 | --- | --- |
+| `install <agent>` | Install this skill for another agent (run from the repository or with npx) |
 | `doctor [--launch]` | Environment + sign-in + open project report |
 | `setup` | Install playwright-core into `~/.flow-agent/runtime` |
 | `login` | Open the dedicated Flow Chrome window for sign-in |
@@ -113,10 +122,11 @@ folder — a grid of all images with their names; hovering shows each prompt). O
 | `run <dir> [--retry]` | Full batched run (resumable) |
 | `batch <dir>` | One batch only |
 | `collect <dir>` | Download finished images of the run without submitting |
+| `upscale <dir> --size 2K\|4K` | Download finished images again at 2K/4K, one by one (generates nothing) |
 | `gallery <dir>` | Rebuild `index.html` |
 | `inspect [--shot f.png]` | Dump Flow's current UI (for fixing selector drift) |
 
-Options override the config for one call: `--project --aspect --model --quality --batch --attempts --port --profile --config`.
+Options override the config for one call: `--project --aspect --model --quality --size --batch --attempts --port --profile --config`.
 
 ## When Flow's interface changes
 
