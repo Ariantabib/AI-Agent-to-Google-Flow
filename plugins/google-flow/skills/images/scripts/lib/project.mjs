@@ -7,17 +7,21 @@ export const DEFAULTS = {
   topic: "",
   outputDir: "./flow-images",
   flowProject: "latest", // "latest" | "new" | "current" | a project URL
+  mode: "image", // "image" | "video"
+  subMode: null, // video only: "ingredients" (Text to Video) | "frames"
   aspectRatio: null, // "9:16" | "16:9" | "1:1" | "4:3" | "3:4"; null keeps Flow's current setting
-  model: null, // e.g. "Nano Banana 2.1"; null keeps Flow's current model
-  quality: null, // "Low" | "Medium" | "High"; null keeps Flow's current setting
-  downloadSize: "1K", // "1K" (original) | "2K" | "4K" (upscaled by Flow before downloading)
+  model: null, // e.g. "Nano Banana 2.1" or "Omni 1.2 Flash"; null keeps Flow's current model
+  quality: null, // image only: "Low" | "Medium" | "High"
+  resolution: null, // video only: "360p" | "720p"
+  duration: null, // video only: 3..15 seconds (e.g. 10)
+  downloadSize: null, // images: "1K" | "2K" | "4K"; videos: "720p" | "1080p" | "4K" | "original"
   batchSize: 10,
   maxAttempts: 3,
   cdpPort: DEFAULT_PORT,
   chromeProfile: DEFAULT_PROFILE,
 };
 
-const readJson = (p) => JSON.parse(readFileSync(p, "utf8").replace(/^﻿/, ""));
+const readJson = (p) => JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
 const writeJson = (p, data) => {
   mkdirSync(dirname(p), { recursive: true });
   writeFileSync(`${p}.tmp`, JSON.stringify(data, null, 2));
@@ -52,7 +56,7 @@ const slug = (s) =>
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 48) || "image";
+    .slice(0, 48) || "item";
 
 // prompts.json: either an array of strings/objects or { items: [...] }. Each item: { id?, name?, prompt }.
 export function loadPrompts(runDir) {

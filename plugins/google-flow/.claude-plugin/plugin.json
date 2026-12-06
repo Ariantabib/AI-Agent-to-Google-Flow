@@ -1,7 +1,7 @@
 {
   "name": "google-flow",
-  "version": "1.1.0",
-  "description": "Batch image generation in Google Flow (Nano Banana) through your own signed-in Chrome: asks your project setup once, pastes prompts 10 at a time, downloads each batch, retries failures, builds a gallery.",
+  "version": "1.2.0",
+  "description": "Batch image (Nano Banana) and Text-to-Video (Omni 1.2 Flash / Veo) generation in Google Flow through your own signed-in Chrome: paced batches, 1080p/2K/4K upscales, credit balance tracking, and gallery.",
   "author": {
     "name": "Arian Tabib",
     "url": "https://github.com/Ariantabib"

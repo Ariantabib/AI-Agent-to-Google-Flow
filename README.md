@@ -53,9 +53,10 @@ run commands. You can also use its **Node CLI** by hand.
   nothing is generated twice.
 - **Leaves your stuff alone.** Uses a separate Chrome profile; images that were already in the Flow project
   before the run are never touched.
-- **1K, 2K or 4K.** Flow upscales one image at a time; the tool waits for each file and retries failed upscales.
-- **Gallery.** `index.html` in every run folder: all images in a grid, hover a card to see its prompt.
-- **Images only.** Image generation is free on Flow's plans; the tool never generates video (which costs credits).
+- **1K, 2K or 4K images + 720p/1080p video.** Image generation stays the default (free on Flow's plans). Opt into
+  **Text-to-Video** (`--mode video --model "Omni 1.2 Flash" --duration 10s --size 1080p`) with automatic `x1` safety,
+  1080p upscaling, and live credit balance reporting (`flow-agent credits`).
+- **Gallery.** `index.html` in every run folder: all images or playable video clips in a grid, hover a card to see its prompt.
 
 ## Requirements
 

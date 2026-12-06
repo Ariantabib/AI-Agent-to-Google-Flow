@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { usesProfile } from "../plugins/google-flow/skills/images/scripts/lib/browser.mjs";
 import { installSkill } from "../plugins/google-flow/skills/images/scripts/lib/install.mjs";
+import { findModelIndex, isDownloadOf, isUpscaleSize, parseDurationSeconds } from "../plugins/google-flow/skills/images/scripts/lib/ui.mjs";
 
 test("only a Chrome on the dedicated profile is accepted", () => {
   const profile = "/home/some user/.flow-agent/chrome-profile";
@@ -28,4 +29,27 @@ test("install copies a complete, renamed skill, updates it, and never replaces s
   mkdirSync(join(other, "google-flow-images"));
   writeFileSync(join(other, "google-flow-images", "SKILL.md"), "---\nname: something-else\n---\n");
   assert.throws(() => installSkill(other), /not this skill/);
+});
+
+test("video helpers match models, durations, and download filenames", () => {
+  const models = ["Omni 1.2 Flash", "Omni 1.1 Flash Leaving Dec 7", "Veo 3.1 - Lite"];
+  assert.equal(findModelIndex(models, "Omni 1.2 Flash"), 0);
+  assert.equal(findModelIndex(models, "Omni Flash 1.2"), 0);
+  assert.equal(findModelIndex(models, "Veo 3.1 - Lite"), 2);
+  assert.equal(findModelIndex(models, "Nonexistent"), -1);
+
+  assert.equal(parseDurationSeconds("10s"), 10);
+  assert.equal(parseDurationSeconds(15), 15);
+  assert.throws(() => parseDurationSeconds("20s"), /between 3 and 15/);
+
+  const id = "1234abcd-0000-4000-8000-000000000000";
+  assert.ok(isDownloadOf("Cinematic_clip_1234abcd.mp4", id, "720P"));
+  assert.ok(!isDownloadOf("Cinematic_clip_1234abcd.mp4", id, "1080P"));
+  assert.ok(isDownloadOf("Cinematic_clip_1234abcd_1080p.mp4", id, "1080P"));
+  assert.ok(isDownloadOf("Cinematic_clip_1234abcd_upscaled.mp4", id, "1080P"));
+  assert.ok(isDownloadOf("Photo_1234abcd_2K.jpg", id, "2K"));
+  assert.equal(isUpscaleSize("1080P", "video"), true);
+  assert.equal(isUpscaleSize("720P", "video"), false);
+  assert.equal(isUpscaleSize("2K", "img"), true);
+  assert.equal(isUpscaleSize("1K", "img"), false);
 });

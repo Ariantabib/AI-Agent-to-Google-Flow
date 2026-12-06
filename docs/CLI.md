@@ -32,10 +32,13 @@ Claude Code uses the plugin instead. `RESULT {ok, installed[]}`
 | `all` | both of the above |
 | `project` | `./.agents/skills` (current project only) |
 
-### `doctor [--launch]`
+### `doctor [--launch] [--credits]`
 Reports `node`, `playwright`, `chrome` (path), `config` (path or null), `chromeRunning`, `signedIn`, `inProject`,
-`url`, `composer` (current settings pill, e.g. `🍌 Nano Banana 2.1 crop_9_16 x1`), `ready`, and `next` (what to do). `error` is set when it cannot use the browser on the port.
+`url`, `composer` (current settings pill), optional `credits` / `creditsReset` (with `--credits`), `ready`, and `next` (what to do). `error` is set when it cannot use the browser on the port.
 Without `--launch` it does not start Chrome.
+
+### `credits`
+Reads the signed-in Google Flow credit balance and cycle reset date (`RESULT {ok, credits, resetsAt, url}`). Spends 0 credits and never logs personal account names or emails.
 
 ### `login`
 Starts the dedicated Chrome (if needed) on flow.google.com so you can sign in. `RESULT {signedIn, profile, url}`.
@@ -85,11 +88,15 @@ Does not start Chrome. Use it to update selectors after a Flow UI change.
 | --- | --- |
 | `--config <file>` | Use this config file instead of searching for `flow-images.config.json` |
 | `--project <target>` | `latest`, `new`, `current` or a project URL |
+| `--mode <m>` | `image` (default) or `video` |
+| `--submode <s>` | Video sub-mode: `ingredients` (Text to Video, default) or `frames` |
 | `--aspect <ratio>` | `9:16`, `16:9`, `1:1`, `4:3`, `3:4` |
-| `--model <name>` | e.g. `"Nano Banana 2.1"` (exact label preferred; partial match as fallback) |
-| `--quality <q>` | `Low`, `Medium`, `High` |
-| `--size <s>` | Download size: `1K` (default), `2K`, `4K` |
-| `--batch <n>` | Prompts per batch, 1–20 (default 10) |
+| `--model <name>` | e.g. `"Nano Banana 2.1"` or `"Omni 1.2 Flash"` (token-order-tolerant matching) |
+| `--quality <q>` | Image quality: `Low`, `Medium`, `High` |
+| `--resolution <r>` | Video generation resolution: `360p`, `720p` |
+| `--duration <sec>` | Video clip length: `3`–`15` seconds (e.g. `10` or `10s`) |
+| `--size <s>` | Download size: images `1K` (default), `2K`, `4K`; videos `720p` (default), `1080p`, `4K`, `original` |
+| `--batch <n>` | Prompts per batch, 1–20 (default 10; keep small for credit-bearing video runs) |
 | `--attempts <n>` | Tries per prompt (default 3) |
 | `--port <n>` | Chrome remote-debugging port (default 9333) |
 | `--profile <dir>` | Chrome profile folder (default `~/.flow-agent/chrome-profile`) |

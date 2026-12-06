@@ -1,11 +1,25 @@
-// The batch loop. Rules (see SKILL.md): paste prompts, submit one batch (default 10), wait for the whole batch,
-// download all of it, then the next batch. Failed generations are refreshed away and resubmitted in a later
-// batch. If two batches in a row mostly fail, stop and let the human decide.
+// The batch loop. Rules (see SKILL.md): paste prompts, submit one batch, wait for the whole batch,
+// download all of it, then the next batch. Supports both Image (Nano Banana) and Video (Omni 1.2 Flash / Veo).
+// Failed generations are refreshed away and resubmitted in a later batch. If two batches in a row mostly fail, stop.
 import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { extname, join } from "node:path";
 import { log } from "./log.mjs";
 import { writeGallery } from "./gallery.mjs";
-import { UpscaleError, downloadTile, ensureSettings, normalize, pause, readTilePrompt, readTiles, reload, routeDownloads, settle, submitPrompt } from "./ui.mjs";
+import {
+  UpscaleError,
+  downloadTile,
+  ensureSettings,
+  isUpscaleSize,
+  normalize,
+  pause,
+  readCredits,
+  readTilePrompt,
+  readTiles,
+  reload,
+  routeDownloads,
+  settle,
+  submitPrompt,
+} from "./ui.mjs";
 
 // Word-bigram Dice similarity, used only when Flow returns a prompt that is not byte-identical.
 function dice(a, b) {
@@ -31,16 +45,16 @@ function matchItem(text, items, manifest) {
   return scored[0] && scored[0].s >= 0.92 ? scored[0].it : null;
 }
 
-// After this many images in a row that Flow could not upscale, stop asking it to for the rest of the command.
 const UPSCALE_GIVE_UP = 2;
 const UPSCALE_TRIES = 3;
 
-// Upscales and downloads one image at a time. Flow's upscaler sometimes fails, so try again after a pause.
-async function downloadUpscaled(page, mediaId, inbox, size) {
+const baseSizeFor = (mediaKind) => (mediaKind === "video" ? "720P" : "1K");
+
+async function downloadUpscaled(page, mediaId, inbox, size, mediaKind) {
   for (let n = 1; ; n++) {
     try {
       log(`  ${size} upscale${n > 1 ? ` (try ${n}/${UPSCALE_TRIES})` : ""}…`);
-      return await downloadTile(page, mediaId, inbox, { size, onWait: (s) => log(`  still upscaling (${s}s)`) });
+      return await downloadTile(page, mediaId, inbox, { size, mediaKind, onWait: (s) => log(`  still upscaling (${s}s)`) });
     } catch (e) {
       if (!(e instanceof UpscaleError) || n >= UPSCALE_TRIES) throw e;
       log(`  ${e.message}; trying again shortly`);
@@ -49,59 +63,69 @@ async function downloadUpscaled(page, mediaId, inbox, size) {
   }
 }
 
-function store(file, runDir, it, size) {
-  const suffix = size === "1K" ? "" : `-${size.toLowerCase()}`;
-  const dest = join(runDir, `${it.id}-${it.name}${suffix}${extname(file).toLowerCase() || ".jpg"}`);
+function store(file, runDir, it, size, mediaKind) {
+  const norm = String(size || baseSizeFor(mediaKind)).toUpperCase();
+  const isBase = !isUpscaleSize(norm, mediaKind);
+  const suffix = isBase ? "" : `-${norm.toLowerCase()}`;
+  const defaultExt = mediaKind === "video" ? ".mp4" : ".jpg";
+  const dest = join(runDir, `${it.id}-${it.name}${suffix}${extname(file).toLowerCase() || defaultExt}`);
   if (existsSync(dest)) renameSync(dest, `${dest}.old`);
   renameSync(file, dest);
   return dest;
 }
 
-// Saves at the wanted size. If Flow cannot upscale, the 1K original is saved instead (and reported), so a
-// finished image is never thrown away and generated again.
-async function save(page, mediaId, it, { runDir, inbox, size, health }) {
-  if (size !== "1K" && health.bad < UPSCALE_GIVE_UP) {
+// Saves at the wanted size. If Flow cannot upscale, the original/base size is saved instead (and reported),
+// so a finished image or video is never thrown away and regenerated.
+async function save(page, mediaId, it, { runDir, inbox, size, mediaKind, health }) {
+  const norm = String(size || baseSizeFor(mediaKind)).toUpperCase();
+  const wantUpscale = isUpscaleSize(norm, mediaKind);
+  if (wantUpscale && health.bad < UPSCALE_GIVE_UP) {
     try {
-      const file = await downloadUpscaled(page, mediaId, inbox, size);
+      const file = await downloadUpscaled(page, mediaId, inbox, norm, mediaKind);
       health.bad = 0;
-      return { file: store(file, runDir, it, size), size, error: null };
+      return { file: store(file, runDir, it, norm, mediaKind), size: norm, error: null };
     } catch (e) {
       if (!(e instanceof UpscaleError)) throw e;
       health.bad++;
-      log(`  ${e.message}; saving the 1K original instead`);
-      if (health.bad >= UPSCALE_GIVE_UP) log("  upscaling keeps failing; the rest is saved at 1K. Run `upscale` later.");
+      const fb = baseSizeFor(mediaKind);
+      log(`  ${e.message}; saving the ${fb} original instead`);
+      if (health.bad >= UPSCALE_GIVE_UP) log(`  upscaling keeps failing; the rest is saved at ${fb}. Run \`upscale\` later.`);
     }
   }
-  const file = await downloadTile(page, mediaId, inbox, { size: "1K" });
-  return { file: store(file, runDir, it, "1K"), size: "1K", error: size === "1K" ? null : `${size} upscale failed` };
+  const fb = baseSizeFor(mediaKind);
+  const file = await downloadTile(page, mediaId, inbox, { size: fb, mediaKind });
+  return { file: store(file, runDir, it, fb, mediaKind), size: fb, error: wantUpscale ? `${norm} upscale failed` : null };
 }
 
-// Removes the download inbox when nothing useful is left in it (empty placeholder files do not count).
 function cleanInbox(inbox) {
   try {
     for (const f of readdirSync(inbox)) if (statSync(join(inbox, f)).size === 0) unlinkSync(join(inbox, f));
-    rmdirSync(inbox); // only succeeds when empty
+    rmdirSync(inbox);
   } catch {
     // leftovers stay for inspection
   }
 }
 
-const notUpscaled = (items, manifest, size) =>
-  items.filter((it) => manifest.items[it.id].status === "done" && (manifest.items[it.id].size ?? "1K") !== size);
+const notUpscaled = (items, manifest, size, mediaKind = "img") => {
+  const norm = String(size || baseSizeFor(mediaKind)).toUpperCase();
+  return items.filter((it) => manifest.items[it.id].status === "done" && String(manifest.items[it.id].size ?? baseSizeFor(mediaKind)).toUpperCase() !== norm);
+};
 
-// Downloads already finished images of a run again at 2K/4K, one by one. Generates nothing. The 1K files stay.
-export async function upscaleRun({ browser, page, items, manifest, runDir, size }) {
+// Downloads already finished images/videos of a run again at 2K/4K (images) or 1080p/4K (videos). Generates nothing.
+export async function upscaleRun({ browser, page, items, manifest, runDir, size, mode = "image" }) {
+  const mediaKind = mode === "video" ? "video" : "img";
+  const normSize = String(size).toUpperCase();
   const inbox = join(runDir, ".inbox");
   mkdirSync(inbox, { recursive: true });
   await routeDownloads(browser, inbox);
   const failed = [];
   let saved = 0, bad = 0, stopped = null;
-  for (const it of notUpscaled(items, manifest, size)) {
+  for (const it of notUpscaled(items, manifest, normSize, mediaKind)) {
     const st = manifest.items[it.id];
     log(`${it.id}-${it.name}`);
     try {
-      const file = await downloadUpscaled(page, st.mediaId, inbox, size);
-      Object.assign(st, { file: store(file, runDir, it, size), size, error: null });
+      const file = await downloadUpscaled(page, st.mediaId, inbox, normSize, mediaKind);
+      Object.assign(st, { file: store(file, runDir, it, normSize, mediaKind), size: normSize, error: null });
       manifest.save();
       saved++;
       bad = 0;
@@ -109,24 +133,23 @@ export async function upscaleRun({ browser, page, items, manifest, runDir, size 
       failed.push(it.id);
       log(`  failed: ${e.message}`);
       if (++bad >= UPSCALE_GIVE_UP) {
-        stopped = `Stopped: ${bad} images in a row failed. Try again later.`;
+        stopped = `Stopped: ${bad} items in a row failed. Try again later.`;
         break;
       }
     }
     await pause(1500, 3000);
   }
   cleanInbox(inbox);
-  return { saved, failed, notUpscaled: notUpscaled(items, manifest, size).map((it) => it.id), stopped };
+  return { saved, failed, notUpscaled: notUpscaled(items, manifest, normSize, mediaKind).map((it) => it.id), stopped };
 }
 
 // Downloads every finished tile that belongs to this run and has not been saved yet.
-export async function collect(page, { items, manifest, runDir, inbox, size = "1K", health = { bad: 0 } }) {
+export async function collect(page, { items, manifest, runDir, inbox, size = "1K", mediaKind = "img", health = { bad: 0 } }) {
   const ignore = new Set(manifest.ignoreByProject?.[manifest.project] ?? []);
   const mapped = new Set(Object.values(manifest.items).map((s) => s.mediaId).filter(Boolean));
-  const tiles = (await readTiles(page)).filter((t) => t.mediaId && t.kind === "img" && !ignore.has(t.mediaId) && !mapped.has(t.mediaId));
+  const tiles = (await readTiles(page)).filter((t) => t.mediaId && t.kind === mediaKind && !ignore.has(t.mediaId) && !mapped.has(t.mediaId));
   let saved = 0;
   for (const t of tiles) {
-    // Already matched, but its download failed earlier: only the download is missing.
     let it = items.find((i) => manifest.items[i.id].status === "rendered" && manifest.items[i.id].renderedId === t.mediaId);
     if (!it) {
       let text;
@@ -139,17 +162,16 @@ export async function collect(page, { items, manifest, runDir, inbox, size = "1K
       it = matchItem(text, items, manifest);
     }
     if (!it) {
-      ignore.add(t.mediaId); // someone else's image in this Flow project
+      ignore.add(t.mediaId);
       continue;
     }
     const st = manifest.items[it.id];
     try {
-      const got = await save(page, t.mediaId, it, { runDir, inbox, size, health });
+      const got = await save(page, t.mediaId, it, { runDir, inbox, size, mediaKind, health });
       Object.assign(st, { status: "done", mediaId: t.mediaId, renderedId: null, title: t.title, ...got });
       saved++;
       log(`  saved ${it.id}-${it.name} (${got.size})`);
     } catch (e) {
-      // The image exists in Flow; only its download failed. Never generate it again because of that.
       Object.assign(st, { status: "rendered", renderedId: t.mediaId, error: e.message });
       log(`  download failed for ${it.id}: ${e.message}`);
     }
@@ -162,26 +184,34 @@ export async function collect(page, { items, manifest, runDir, inbox, size = "1K
 }
 
 export async function run({ browser, page, items, manifest, runDir, config, maxBatches = Infinity, submit = true }) {
+  const mode = config.mode === "video" ? "video" : "image";
+  const mediaKind = mode === "video" ? "video" : "img";
+  const downloadSize = String(config.downloadSize || baseSizeFor(mediaKind)).toUpperCase();
   const inbox = join(runDir, ".inbox");
   mkdirSync(inbox, { recursive: true });
   await routeDownloads(browser, inbox);
-  const into = { items, manifest, runDir, inbox, size: config.downloadSize, health: { bad: 0 } };
+  const into = { items, manifest, runDir, inbox, size: downloadSize, mediaKind, health: { bad: 0 } };
   const rendered = (it) => manifest.items[it.id].status === "rendered";
 
-  // Remember what was already in this Flow project before the run, so it is never downloaded or touched.
   manifest.project = page.url().match(/^https:\/\/[^/]+\/project\/[0-9a-f-]{36}/)?.[0] ?? page.url();
+  manifest.mode = mode;
   manifest.ignoreByProject ??= {};
   if (!manifest.ignoreByProject[manifest.project]) {
     const before = (await readTiles(page)).map((t) => t.mediaId).filter(Boolean);
     const ours = new Set(Object.values(manifest.items).map((s) => s.mediaId).filter(Boolean));
     manifest.ignoreByProject[manifest.project] = before.filter((id) => !ours.has(id));
-    log(`project ${manifest.project} (${before.length} existing images left untouched)`);
+    log(`project ${manifest.project} (${before.length} existing item(s) left untouched)`);
   }
   manifest.save();
 
-  // Resume: pick up anything that finished while we were away.
+  let creditsBefore = null;
+  if (mode === "video" && submit) {
+    creditsBefore = (await readCredits(page).catch(() => ({ credits: null }))).credits;
+    if (creditsBefore !== null) log(`credits before run: ${creditsBefore}`);
+  }
+
   const resumed = await collect(page, into);
-  if (resumed) log(`recovered ${resumed} finished image(s) from an earlier session`);
+  if (resumed) log(`recovered ${resumed} finished ${mediaKind === "video" ? "video(s)" : "image(s)"} from an earlier session`);
 
   let batches = 0, badStreak = 0, submitErrors = 0, stopped = null;
   while (submit && batches < maxBatches) {
@@ -221,8 +251,9 @@ export async function run({ browser, page, items, manifest, runDir, config, maxB
     if (stopped) break;
 
     log("  waiting for Flow to finish the batch…");
-    const ok = await settle(page, { onTick: (busy) => busy && log(`  ${busy} still rendering`) });
-    if (!ok) log("  some tiles were still rendering after 8 min; collecting what is ready");
+    const settleTimeoutMs = mode === "video" ? 12 * 60_000 : 8 * 60_000;
+    const ok = await settle(page, { timeoutMs: settleTimeoutMs, onTick: (busy) => busy && log(`  ${busy} still rendering`) });
+    if (!ok) log(`  some tiles were still rendering after ${settleTimeoutMs / 60_000} min; collecting what is ready`);
 
     const tiles = await readTiles(page);
     const failedTiles = tiles.filter((t) => t.failed).length;
@@ -263,18 +294,30 @@ export async function run({ browser, page, items, manifest, runDir, config, maxB
   }
   cleanInbox(inbox);
 
-  const gallery = writeGallery(runDir, items, manifest, { title: config.topic || "Flow images", aspectRatio: config.aspectRatio });
+  let creditsAfter = null;
+  if (mode === "video" && submit) {
+    creditsAfter = (await readCredits(page).catch(() => ({ credits: null }))).credits;
+    if (creditsAfter !== null) log(`credits after run: ${creditsAfter}`);
+  }
+
+  const gallery = writeGallery(runDir, items, manifest, { title: config.topic || (mode === "video" ? "Flow videos" : "Flow images"), aspectRatio: config.aspectRatio });
   const done = items.filter((it) => manifest.items[it.id].status === "done");
   const notDone = items.filter((it) => manifest.items[it.id].status !== "done" && !rendered(it));
   return {
     runDir,
+    mode,
     project: manifest.project,
     total: items.length,
     done: done.length,
+    files: done.map((it) => manifest.items[it.id].file),
+    mediaIds: done.map((it) => manifest.items[it.id].mediaId),
     failed: notDone.filter((it) => manifest.items[it.id].attempts >= config.maxAttempts).map((it) => it.id),
     pending: notDone.filter((it) => manifest.items[it.id].attempts < config.maxAttempts).map((it) => it.id),
     undownloaded: items.filter(rendered).map((it) => it.id),
-    notUpscaled: config.downloadSize === "1K" ? [] : notUpscaled(items, manifest, config.downloadSize).map((it) => it.id),
+    notUpscaled: isUpscaleSize(downloadSize, mediaKind) ? notUpscaled(items, manifest, downloadSize, mediaKind).map((it) => it.id) : [],
+    creditsBefore,
+    creditsAfter,
+    creditsSpent: creditsBefore !== null && creditsAfter !== null ? creditsBefore - creditsAfter : null,
     batches,
     gallery,
     stopped,

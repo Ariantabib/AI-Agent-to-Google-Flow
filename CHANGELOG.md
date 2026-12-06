@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 (2026-12-06)
+
+- **Video generation (Text to Video):** Added `--mode video` (`--submode ingredients|frames`, `--model "Omni 1.2 Flash"` / Veo models, `--resolution 360p|720p`, `--duration 3..15s`, `--size 720p|1080p|4K|original`).
+- **1080p video upscaling & download:** Supports right-click Download → `720p Original size`, `1080p Upscaled`, and `4K Upscaled`, plus Flow's `/asb/` video tile containers (`play_circle` / `img.thumbnail` / `<video>`).
+- **Live credit balance tracking:** New `credits` command (and `doctor --credits`) reads the signed-in Google Flow credit balance & reset date without exposing personal account PII, and video runs report `creditsBefore`, `creditsAfter`, and `creditsSpent`.
+- **Token-order-tolerant model matching:** Handles aliases like `"Omni Flash 1.2"` → `"Omni 1.2 Flash"` automatically.
+- **Video-aware gallery:** `index.html` now renders playable `<video controls>` cards for video runs alongside image grids.
+
 ## 1.1.0 (2026-12-01)
 
 - 2K and 4K downloads: `downloadSize` in the config or `--size`. Images are upscaled one at a time; the tool waits for

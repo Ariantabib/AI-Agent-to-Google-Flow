@@ -1,5 +1,5 @@
 // Every Google Flow selector and UI action lives in this file. Flow's interface changes often; when something
-// breaks, run `node flow.mjs inspect`, compare with SEL below and fix it here. Last verified: 2026-12-01.
+// breaks, run `node flow.mjs inspect`, compare with SEL below and fix it here. Last verified: 2026-12-06.
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FLOW_URL } from "./paths.mjs";
@@ -10,28 +10,76 @@ export const SEL = {
   tile: "flow-grid-tile-container",
   tileMedia: "img[data-media-id], video[data-media-id]",
   account: '[aria-label^="Google Account"]',
+  accountDetails: "Account details",
+  closeAccountPanel: "Close account panel",
+  creditsBalance: /([0-9,]+)\s+Google Flow credits/i,
+  creditsReset: /Resets\s+([^\n]+)/i,
+  generationCost: /Generating will use\s+([0-9,]+)\s*credits?/i,
   settingsTrigger: "Settings trigger", // button: opens the composer settings popover
   startButton: "Start generation", // button
   modelButton: "Select model family", // button inside the settings popover
+  lengthSlider: 'input[type="range"][aria-label="Length"], [role="slider"][aria-label="Length"]',
   reusePrompt: "Reuse prompt", // button on each tile: puts the tile's prompt back into the composer
   newProject: /New project/i, // button on the Flow home page
   // Menu items carry their Material icon ligature in the accessible name, e.g. "download Download".
   downloadItem: /^(download\s*)?Download$/i,
-  sizeItem: { "1K": /^\s*1K|original/i, "2K": /^\s*2K/i, "4K": /^\s*4K/i }, // "1K Original size", "2K Upscaled", …
+  sizeItem: {
+    "1K": /^\s*1K|original/i,
+    "2K": /^\s*2K/i,
+    "4K": /^\s*4K/i,
+    ORIGINAL: /original|720p/i,
+    "720P": /^\s*720p|original/i,
+    "1080P": /^\s*1080p/i,
+  },
   snackbar: "mat-snack-bar-container", // shows "Upscaling your image…", then maybe "Upscaling failed!"
   upscaleFailed: /upscal\w* failed/i,
-  // Radio names also carry ligatures: "image Image", "crop_9_16 9:16", "x1".
+  // Radio names also carry ligatures: "image Image", "videocam Video", "crop_16_9 16:9", "x1".
   imageRadio: /(^|\s)Image$/,
+  videoRadio: /(^|\s)Video$/,
+  videoSubMode: {
+    frames: /(^|\s)Frames$/i,
+    ingredients: /(^|\s)Ingredients$/i,
+    "text-to-video": /(^|\s)Ingredients$/i,
+  },
   progress: /\b\d{1,3}%/,
   failed: /\bFailed\b/,
   unusual: /unusual activity/i,
   // Buttons on a tile that are not its title.
-  tileChrome: /^(Favorite|Reuse prompt|More options|Download|Retry|Delete|Expand prompt|Trash batch)$/,
+  tileChrome: /^(Favorite|Reuse prompt|More options|Download|Retry|Delete|Expand prompt|Trash batch|Play|Pause|Mute|Unmute)$/,
 };
 
 export const pause = (min, max = min) => sleep(jitter(min, max));
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const normalize = (s) => (s ?? "").replace(/\s+/g, " ").trim();
+
+export function parseDurationSeconds(val) {
+  if (val === null || val === undefined || val === "") return null;
+  const m = String(val).trim().match(/^(\d{1,2})\s*s?$/i);
+  if (!m) throw new Error(`Invalid duration "${val}". Use seconds between 3 and 15 (e.g. 10 or 10s).`);
+  const sec = Number(m[1]);
+  if (sec < 3 || sec > 15) throw new Error(`Duration must be between 3 and 15 seconds (got ${sec}).`);
+  return sec;
+}
+
+// Matches a requested model name against Flow's menu items.
+// Supports exact match, substring match, and token-order-insensitive match (e.g. "Omni Flash 1.2" -> "Omni 1.2 Flash").
+export function findModelIndex(names, requested) {
+  const clean = (s) => normalize(s).replace(/leaving\s+[a-z]+\s+\d+/i, "").trim().toLowerCase();
+  const req = clean(requested);
+  const stripIcon = (s) => clean(s).replace(/^\S+\s+(?=[a-z0-9])/i, "");
+  let i = names.findIndex((n) => clean(n) === req || stripIcon(n) === req);
+  if (i >= 0) return i;
+  i = names.findIndex((n) => clean(n).includes(req));
+  if (i >= 0) return i;
+  const tokens = req.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1) {
+    i = names.findIndex((n) => {
+      const c = clean(n);
+      return tokens.every((t) => c.includes(t));
+    });
+  }
+  return i;
+}
 
 export async function dismiss(page) {
   await page.keyboard.press("Escape").catch(() => {});
@@ -46,6 +94,38 @@ export const inProject = (page) => /\/project\/[0-9a-f-]{36}/.test(page.url());
 
 async function waitForComposer(page) {
   await page.locator(SEL.composer).waitFor({ state: "visible", timeout: 30_000 });
+}
+
+// Reads the user's current Flow credit balance from the Account details overlay (never returns/logs PII).
+export async function readCredits(page) {
+  const btn = page.getByRole("button", { name: SEL.accountDetails }).first();
+  if (!(await btn.isVisible().catch(() => false))) return { credits: null, resetsAt: null };
+  await btn.click();
+  const closeBtn = page.getByRole("button", { name: SEL.closeAccountPanel }).first();
+  await closeBtn.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+  await pause(300, 500);
+  const info = await page.evaluate(
+    (re) => {
+      const text = [...document.querySelectorAll(".cdk-overlay-pane,[role=dialog]")]
+        .map((e) => e.innerText || "")
+        .join("\n");
+      const balMatch = text.match(new RegExp(re.bal, "i"));
+      const resetMatch = text.match(new RegExp(re.reset, "i"));
+      return {
+        credits: balMatch ? Number(balMatch[1].replace(/,/g, "")) : null,
+        resetsAt: resetMatch ? resetMatch[1].trim() : null,
+      };
+    },
+    { bal: SEL.creditsBalance.source, reset: SEL.creditsReset.source },
+  );
+  if (await closeBtn.isVisible().catch(() => false)) {
+    await closeBtn.click().catch(() => {});
+    await closeBtn.waitFor({ state: "hidden", timeout: 3000 }).catch(() => {});
+  } else {
+    await dismiss(page);
+  }
+  await pause(200, 350);
+  return info;
 }
 
 // target: "current" | "latest" | "new" | a https://flow.google.com/project/... URL
@@ -78,7 +158,16 @@ export async function gotoProject(page, target = "latest") {
 
 // ---------- composer settings ----------
 
+async function closeAccountIfOpen(page) {
+  const closeBtn = page.getByRole("button", { name: SEL.closeAccountPanel }).first();
+  if (await closeBtn.isVisible().catch(() => false)) {
+    await closeBtn.click().catch(() => {});
+    await closeBtn.waitFor({ state: "hidden", timeout: 3000 }).catch(() => {});
+  }
+}
+
 async function openSettings(page) {
+  await closeAccountIfOpen(page);
   const probe = page.getByRole("radio", { name: SEL.imageRadio }).first();
   for (let i = 0; i < 3; i++) {
     if (await probe.isVisible().catch(() => false)) return;
@@ -103,14 +192,13 @@ async function pickRadio(page, name, label) {
 async function pickModel(page, model) {
   const button = page.getByRole("button", { name: SEL.modelButton });
   if (!(await button.isVisible().catch(() => false))) throw new Error("Flow's model picker was not found in the settings.");
-  if ((await button.innerText()).toLowerCase().includes(model.toLowerCase())) return;
+  const current = normalize(await button.innerText());
+  if (findModelIndex([current], model) === 0) return;
   await button.click();
   const items = page.getByRole("menuitem");
   await items.first().waitFor({ state: "visible", timeout: 5000 });
   const names = (await items.allInnerTexts()).map(normalize);
-  // Prefer an exact label match ("Nano Banana 2" must not pick "Nano Banana 2 Lite").
-  let i = names.findIndex((n) => n.replace(/^\S*\s/, "").toLowerCase() === model.toLowerCase());
-  if (i < 0) i = names.findIndex((n) => n.toLowerCase().includes(model.toLowerCase()));
+  const i = findModelIndex(names, model);
   if (i < 0) {
     await dismiss(page);
     throw new Error(`Model "${model}" not found. Available: ${names.join(", ")}`);
@@ -119,17 +207,88 @@ async function pickModel(page, model) {
   await pause(600, 900);
 }
 
-// Puts the composer on Image, the wanted aspect ratio/quality/model, and one output per prompt.
-export async function ensureSettings(page, { aspectRatio, model, quality } = {}) {
+async function setVideoLength(page, seconds) {
+  const targetSec = parseDurationSeconds(seconds);
+  const slider = page.locator(SEL.lengthSlider).first();
+  if (!(await slider.isVisible().catch(() => false))) {
+    throw new Error(`This video model does not expose a Length slider for ${targetSec}s.`);
+  }
+  const readVal = async () =>
+    slider.evaluate((el) => ({
+      val: Number(el.value ?? el.getAttribute("aria-valuenow")),
+      min: Number(el.min ?? el.getAttribute("aria-valuemin") ?? 0),
+      max: Number(el.max ?? el.getAttribute("aria-valuemax") ?? 12),
+    }));
+  const readDisplayedSec = async () =>
+    page.evaluate(() => {
+      const text = [...document.querySelectorAll(".cdk-overlay-pane")].map((e) => e.innerText || "").join(" ");
+      const m = text.match(/Length\s+(\d+)\s*Sec/i);
+      return m ? Number(m[1]) : null;
+    });
+
+  await slider.focus();
+  let curSec = await readDisplayedSec();
+  if (curSec === targetSec) return;
+
+  for (let i = 0; i < 20; i++) {
+    curSec = await readDisplayedSec();
+    if (curSec === targetSec) return;
+    if (curSec === null) {
+      const { val } = await readVal();
+      const targetVal = targetSec - 3;
+      if (val === targetVal) return;
+      await page.keyboard.press(val < targetVal ? "ArrowRight" : "ArrowLeft");
+    } else {
+      await page.keyboard.press(curSec < targetSec ? "ArrowRight" : "ArrowLeft");
+    }
+    await sleep(120);
+  }
+  const finalSec = await readDisplayedSec();
+  if (finalSec !== targetSec) {
+    throw new Error(`Could not set video length to ${targetSec}s (ended at ${finalSec ?? "unknown"}s).`);
+  }
+}
+
+async function readOverlayCost(page) {
+  return page.evaluate((src) => {
+    const text = [...document.querySelectorAll(".cdk-overlay-pane")].map((e) => e.innerText || "").join(" ");
+    const m = text.match(new RegExp(src, "i"));
+    return m ? Number(m[1].replace(/,/g, "")) : null;
+  }, SEL.generationCost.source);
+}
+
+// Puts the composer on Image or Video, the wanted aspect ratio/model/quality/resolution/duration, and x1.
+export async function ensureSettings(
+  page,
+  { mode = "image", subMode = null, aspectRatio = null, model = null, quality = null, resolution = null, duration = null } = {},
+) {
   await openSettings(page);
-  await pickRadio(page, SEL.imageRadio, "Image");
-  if (model) await pickModel(page, model);
-  if (aspectRatio) await pickRadio(page, new RegExp(`(^|\\s)${esc(aspectRatio)}$`), aspectRatio);
-  if (quality) await pickRadio(page, new RegExp(`^${esc(quality)}$`, "i"), quality);
+  if (mode === "video") {
+    await pickRadio(page, SEL.videoRadio, "Video");
+    const wantedSub = (subMode || "ingredients").toLowerCase();
+    const subRe = SEL.videoSubMode[wantedSub];
+    if (subRe) {
+      const subRadio = page.getByRole("radio", { name: subRe }).first();
+      if (await subRadio.isVisible().catch(() => false)) {
+        await pickRadio(page, subRe, wantedSub);
+      }
+    }
+    if (model) await pickModel(page, model);
+    if (aspectRatio) await pickRadio(page, new RegExp(`(^|\\s)${esc(aspectRatio)}$`), aspectRatio);
+    if (resolution) await pickRadio(page, new RegExp(`^${esc(resolution)}(\\s|$)`, "i"), resolution);
+    if (duration !== null && duration !== undefined) await setVideoLength(page, duration);
+  } else {
+    await pickRadio(page, SEL.imageRadio, "Image");
+    if (model) await pickModel(page, model);
+    if (aspectRatio) await pickRadio(page, new RegExp(`(^|\\s)${esc(aspectRatio)}$`), aspectRatio);
+    if (quality) await pickRadio(page, new RegExp(`^${esc(quality)}$`, "i"), quality);
+  }
   await pickRadio(page, /^x1$/, "x1");
+  const estimatedCredits = await readOverlayCost(page);
   await dismiss(page);
   await pause(300, 500);
-  return normalize(await page.getByRole("button", { name: SEL.settingsTrigger }).innerText());
+  const summary = normalize(await page.getByRole("button", { name: SEL.settingsTrigger }).innerText());
+  return estimatedCredits !== null ? `${summary} (${estimatedCredits} credits)` : summary;
 }
 
 export async function readComposerSettings(page) {
@@ -170,13 +329,25 @@ export async function readTiles(page) {
       const unusual = new RegExp(re.unusual, "i");
       const chrome = new RegExp(re.tileChrome);
       return tiles.map((t, index) => {
-        const media = t.querySelector("img[data-media-id], video[data-media-id]");
+        const directMedia = t.querySelector("img[data-media-id], video[data-media-id]");
+        const videoEl = t.querySelector("video");
+        const asbMedia = t.querySelector('video[src*="/asb/"], img[src*="/asb/"]');
         const text = t.innerText || "";
-        const title = [...t.querySelectorAll("button[aria-label]")].map((b) => b.getAttribute("aria-label")).find((l) => l && !chrome.test(l)) ?? null;
+        const isVideoTile = Boolean(videoEl) || /\bplay_circle\b/.test(text) || Boolean(t.querySelector("img.thumbnail"));
+        let mediaId = directMedia?.getAttribute("data-media-id") ?? null;
+        if (!mediaId && asbMedia) {
+          const m = (asbMedia.getAttribute("src") || "").match(/\/asb\/([^/?#]{12,40})/);
+          if (m) mediaId = `asb:${m[1]}`;
+        }
+        const kind = directMedia ? directMedia.tagName.toLowerCase() : mediaId ? (isVideoTile ? "video" : "img") : null;
+        const title =
+          [...t.querySelectorAll("button[aria-label]")].map((b) => b.getAttribute("aria-label")).find((l) => l && !chrome.test(l)) ??
+          t.getAttribute("aria-label") ??
+          null;
         return {
           index,
-          mediaId: media?.getAttribute("data-media-id") ?? null,
-          kind: media ? media.tagName.toLowerCase() : null,
+          mediaId,
+          kind,
           progress: progress.test(text),
           failed: failed.test(text),
           unusual: unusual.test(text),
@@ -188,7 +359,10 @@ export async function readTiles(page) {
   );
 }
 
-const tileById = (page, mediaId) => page.locator(`${SEL.tile}:has([data-media-id="${mediaId}"])`).first();
+const tileById = (page, mediaId) =>
+  mediaId.startsWith("asb:")
+    ? page.locator(`${SEL.tile}:has([src*="/asb/${mediaId.slice(4)}"])`).first()
+    : page.locator(`${SEL.tile}:has([data-media-id="${mediaId}"])`).first();
 
 async function hover(page, tile) {
   await tile.scrollIntoViewIfNeeded();
@@ -233,11 +407,28 @@ export async function routeDownloads(browser, dir) {
 
 const finished = (dir) => readdirSync(dir).filter((f) => !/\.(crdownload|tmp)$/i.test(f));
 
-// Flow names downloads <title>_<first 8 chars of the media id>[_2K|_4K].jpg. Checking both parts means an upscale
-// that arrives late can never be saved as another image, or as another size.
-function isDownloadOf(file, mediaId, size) {
-  const m = file.match(/_([0-9a-f]{8})(?:_(\dK))?(?: ?\(\d+\))?\.[a-z0-9]+$/i);
-  return !!m && m[1].toLowerCase() === mediaId.slice(0, 8).toLowerCase() && (m[2] ?? "1K").toUpperCase() === size;
+// Flow names downloads <title>_<first 8 chars of the media id>[_2K|_4K|_1080p|_upscaled].<ext>.
+// Checking both parts means a late upscale can never be saved as another item or wrong size.
+export function isDownloadOf(file, mediaId, size) {
+  const want = String(size || "1K").toUpperCase();
+  const shortId = mediaId.slice(0, 8).toLowerCase();
+  const lower = file.toLowerCase();
+  if (!lower.includes(shortId)) return false;
+
+  const m = file.match(/_([0-9a-f]{8})(?:_([0-9]+k|[0-9]+p|upscaled))?(?: ?\(\d+\))?\.[a-z0-9]+$/i);
+  if (!m) {
+    // Video fallback: if Flow omits underscore before mediaId or uses another separator, match shortId + tag.
+    if (want === "1080P") return /1080p|upscal/i.test(file) && /\.(mp4|webm|mov)$/i.test(file);
+    if (want === "4K") return /4k/i.test(file);
+    if (want === "720P" || want === "ORIGINAL") return !/1080p|4k|upscal/i.test(file) && /\.(mp4|webm|mov)$/i.test(file);
+    return false;
+  }
+  if (m[1].toLowerCase() !== shortId) return false;
+  const tag = (m[2] ?? "").toUpperCase();
+  if (want === "1K" || want === "ORIGINAL") return tag === "" || tag === "1K" || tag === "720P";
+  if (want === "720P") return tag === "" || tag === "720P";
+  if (want === "1080P") return tag === "1080P" || tag === "UPSCALED";
+  return tag === want;
 }
 
 export class UpscaleError extends Error {}
@@ -249,12 +440,26 @@ async function closeMenus(page) {
   }
 }
 
-// Right-click → Download → size (1K = original, 2K/4K = upscaled by Flow first). Waits until this exact image
-// has arrived in `inbox`, or Flow reports that the upscale failed. Returns the path of the file.
-export async function downloadTile(page, mediaId, inbox, { size = "1K", onWait } = {}) {
-  const upscale = size !== "1K";
-  const arrived = () => finished(inbox).find((f) => isDownloadOf(f, mediaId, size) && statSync(join(inbox, f)).size > 0);
-  const early = arrived(); // a slow upscale from an earlier try may have landed meanwhile
+export const isUpscaleSize = (size, mediaKind = "img") => {
+  const s = String(size || "").toUpperCase();
+  if (mediaKind === "video") return s === "1080P" || s === "4K";
+  return s === "2K" || s === "4K";
+};
+
+// Right-click -> Download -> size (images: 1K/2K/4K; videos: 720p/Original/1080p/4K).
+// Waits until this exact media has arrived in `inbox`, or Flow reports upscale failure.
+export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKind = "img", onWait } = {}) {
+  const normSize = String(size || (mediaKind === "video" ? "720P" : "1K")).toUpperCase();
+  const upscale = isUpscaleSize(normSize, mediaKind);
+  const isAsb = mediaId.startsWith("asb:");
+  const before = new Set(finished(inbox));
+  const arrived = () =>
+    finished(inbox).find((f) => {
+      if (statSync(join(inbox, f)).size <= 0) return false;
+      if (isAsb) return !before.has(f) && (mediaKind === "video" ? /\.(mp4|webm|mov|gif)$/i.test(f) : true);
+      return isDownloadOf(f, mediaId, normSize);
+    });
+  const early = isAsb ? null : arrived(); // a slow upscale from an earlier try may have landed meanwhile
   if (early) return join(inbox, early);
 
   // An old "Upscaling failed!" message must not be mistaken for this download's result.
@@ -265,26 +470,37 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", onWait }
   await hover(page, tile);
   await tile.click({ button: "right" });
   const item = page.getByRole("menuitem", { name: SEL.downloadItem });
-  const sizeItem = page.getByRole("menuitem", { name: SEL.sizeItem[size] }).first();
+  const sizeRe = SEL.sizeItem[normSize] ?? new RegExp(`^\\s*${esc(normSize)}`, "i");
+  const sizeItem = page.getByRole("menuitem", { name: sizeRe }).first();
   const offered = async () => (await page.getByRole("menuitem").allInnerTexts().catch(() => [])).map(normalize).join(" | ") || "nothing";
   try {
-    // waitFor, not isVisible: isVisible() ignores its timeout and would give up before the menu has opened.
     await item.waitFor({ state: "visible", timeout: 5000 }).catch(async () => {
       throw new Error(`Tile menu has no Download item (offered: ${await offered()})`);
     });
     await item.hover();
-    await sizeItem.waitFor({ state: "visible", timeout: 2500 }).catch(() => item.click());
-    await sizeItem.waitFor({ state: "visible", timeout: 2500 }).catch(async () => {
-      throw new Error(`Download menu has no ${size} option (offered: ${await offered()})`);
-    });
-    await sizeItem.click();
+    const hasSubmenu = await sizeItem
+      .waitFor({ state: "visible", timeout: 2500 })
+      .then(() => true)
+      .catch(async () => {
+        await item.click();
+        return sizeItem
+          .waitFor({ state: "visible", timeout: 2500 })
+          .then(() => true)
+          .catch(() => false);
+      });
+    if (hasSubmenu) {
+      await sizeItem.click();
+    } else if (upscale) {
+      throw new Error(`Download menu has no ${normSize} option (offered: ${await offered()})`);
+    }
+    // If !hasSubmenu && !upscale, clicking Download directly triggers the original/720p download.
   } catch (e) {
     await closeMenus(page);
     throw e;
   }
 
   const start = Date.now();
-  const limit = upscale ? 5 * 60_000 : 60_000;
+  const limit = upscale ? (mediaKind === "video" ? 12 * 60_000 : 5 * 60_000) : 90_000;
   let nextTick = 15_000;
   let lastSize = 0, stable = 0;
   while (Date.now() - start < limit) {
@@ -298,14 +514,14 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", onWait }
       if (stable >= 2) return join(inbox, f);
       continue;
     }
-    if (upscale && (await failure.first().isVisible().catch(() => false))) throw new UpscaleError(`Flow could not upscale to ${size}`);
+    if (upscale && (await failure.first().isVisible().catch(() => false))) throw new UpscaleError(`Flow could not upscale to ${normSize}`);
     if (Date.now() - start >= nextTick) {
       onWait?.(Math.round((Date.now() - start) / 1000));
       nextTick += 15_000;
     }
   }
-  if (upscale) throw new UpscaleError(`The ${size} upscale did not arrive within ${limit / 60_000} min`);
-  throw new Error("Download did not arrive within 60 s.");
+  if (upscale) throw new UpscaleError(`The ${normSize} upscale did not arrive within ${limit / 60_000} min`);
+  throw new Error(`Download did not arrive within ${limit / 1000} s.`);
 }
 
 export async function reload(page) {

@@ -1,7 +1,7 @@
 {
   "name": "ai-agent-to-google-flow",
-  "version": "1.1.0",
-  "description": "Let your AI agent (or you) generate images in Google Flow in paced, resumable batches through your own signed-in Chrome.",
+  "version": "1.2.0",
+  "description": "Let your AI agent (or you) generate images and videos in Google Flow in paced, resumable batches through your own signed-in Chrome.",
   "type": "module",
   "bin": {
     "flow-agent": "plugins/google-flow/skills/images/scripts/flow.mjs"

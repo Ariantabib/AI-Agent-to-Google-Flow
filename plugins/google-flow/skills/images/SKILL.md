@@ -23,7 +23,7 @@ progress lines and ends with one `RESULT {json}` line — read that line.
 4. **Failures:** when Flow fails tiles or shows "We noticed some unusual activity", the CLI refreshes the page,
    cools down, and resubmits those prompts in a later batch (3 tries each). If it stops with "two batches in a row
    mostly failed", **stop and tell the user** — do not retry in a loop. Suggest waiting a while.
-5. **Images only.** Image generation is free on Flow's plans; video costs credits. This skill never makes video.
+5. **Images vs. Video & Credits:** Image generation is free on Flow's plans (`--mode image`, default). Video generation (`--mode video`, e.g. `Omni 1.2 Flash` Text to Video) **spends Flow credits** — only run `--mode video` when the user explicitly requests video generation, verify credit balance first (`FLOW credits`), keep `x1` enforced, and keep video batches small (1–5) so credits are never wasted.
 6. **The user signs in, never you.** Do not type passwords or handle Google sign-in pages. Do not try to hide
    the automation from Google or get around its checks; keep the human-scale pacing the CLI uses.
 7. Keep everything the user asked for in the prompts; follow Google's generative AI policies (no real people's
@@ -113,20 +113,21 @@ folder — a grid of all images with their names; hovering shows each prompt). O
 | Command | What it does |
 | --- | --- |
 | `install <agent>` | Install this skill for another agent (run from the repository or with npx) |
-| `doctor [--launch]` | Environment + sign-in + open project report |
+| `doctor [--launch] [--credits]` | Environment + sign-in + open project (+ optional credit balance) report |
+| `credits` | Read current Flow credit balance & reset date (0 credits spent) |
 | `setup` | Install playwright-core into `~/.flow-agent/runtime` |
 | `login` | Open the dedicated Flow Chrome window for sign-in |
 | `open [--project …]` | Open the configured Flow project; reports composer settings |
 | `init …` | Write `flow-images.config.json` |
 | `config` | Print the resolved config |
-| `run <dir> [--retry]` | Full batched run (resumable) |
+| `run <dir> [--retry]` | Full batched run (resumable; supports `--mode image\|video`) |
 | `batch <dir>` | One batch only |
-| `collect <dir>` | Download finished images of the run without submitting |
-| `upscale <dir> --size 2K\|4K` | Download finished images again at 2K/4K, one by one (generates nothing) |
-| `gallery <dir>` | Rebuild `index.html` |
+| `collect <dir>` | Download finished images or videos of the run without submitting |
+| `upscale <dir> --size 2K\|4K\|1080p` | Download finished items again at 2K/4K (images) or 1080p/4K (videos), one by one |
+| `gallery <dir>` | Rebuild `index.html` (supports both images and playable video cards) |
 | `inspect [--shot f.png]` | Dump Flow's current UI (for fixing selector drift) |
 
-Options override the config for one call: `--project --aspect --model --quality --size --batch --attempts --port --profile --config`.
+Options override the config for one call: `--project --mode --submode --aspect --model --quality --resolution --duration --size --batch --attempts --port --profile --config`.
 
 ## When Flow's interface changes
 
