@@ -364,6 +364,24 @@ const tileById = (page, mediaId) =>
     ? page.locator(`${SEL.tile}:has([src*="/asb/${mediaId.slice(4)}"])`).first()
     : page.locator(`${SEL.tile}:has([data-media-id="${mediaId}"])`).first();
 
+// For large projects (50+ clips), scrolls the page/grid until the target tile is mounted in DOM.
+async function locateTile(page, mediaId) {
+  const tile = tileById(page, mediaId);
+  if ((await tile.count()) > 0) return tile;
+  for (let step = 0; step < 25; step++) {
+    await page.mouse.wheel(0, 750).catch(() => {});
+    await sleep(300);
+    if ((await tile.count()) > 0) return tile;
+  }
+  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+  for (let step = 0; step < 25; step++) {
+    await page.mouse.wheel(0, 750).catch(() => {});
+    await sleep(300);
+    if ((await tile.count()) > 0) return tile;
+  }
+  return tile;
+}
+
 async function hover(page, tile) {
   await tile.scrollIntoViewIfNeeded();
   const box = await tile.boundingBox();
@@ -389,7 +407,7 @@ export async function settle(page, { timeoutMs = 8 * 60_000, minMs = 8000, onTic
 
 // Reads a finished tile's full prompt through "Reuse prompt", then clears the composer again.
 export async function readTilePrompt(page, mediaId) {
-  const tile = tileById(page, mediaId);
+  const tile = await locateTile(page, mediaId);
   await hover(page, tile);
   await tile.getByRole("button", { name: SEL.reusePrompt }).first().click();
   await pause(700, 1000);
@@ -466,7 +484,7 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
   const failure = page.locator(SEL.snackbar).filter({ hasText: SEL.upscaleFailed });
   await failure.first().waitFor({ state: "hidden", timeout: 10_000 }).catch(() => {});
 
-  const tile = tileById(page, mediaId);
+  const tile = await locateTile(page, mediaId);
   await hover(page, tile);
   await tile.click({ button: "right" });
   const item = page.getByRole("menuitem", { name: SEL.downloadItem });

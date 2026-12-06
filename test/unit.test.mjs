@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { usesProfile } from "../plugins/google-flow/skills/images/scripts/lib/browser.mjs";
 import { installSkill } from "../plugins/google-flow/skills/images/scripts/lib/install.mjs";
+import { buildDestinationPath } from "../plugins/google-flow/skills/images/scripts/lib/runner.mjs";
 import { findModelIndex, isDownloadOf, isUpscaleSize, parseDurationSeconds } from "../plugins/google-flow/skills/images/scripts/lib/ui.mjs";
 
 test("only a Chrome on the dedicated profile is accepted", () => {
@@ -52,4 +53,10 @@ test("video helpers match models, durations, and download filenames", () => {
   assert.equal(isUpscaleSize("720P", "video"), false);
   assert.equal(isUpscaleSize("2K", "img"), true);
   assert.equal(isUpscaleSize("1K", "img"), false);
+
+  // Separate output directory keeps clean matching filenames for 720p vs 1080p
+  const it = { id: "01", name: "opening-reveal" };
+  assert.equal(buildDestinationPath("raw.mp4", "/out/720p", it, "720P", "video", true).replace(/\\/g, "/"), "/out/720p/01-opening-reveal.mp4");
+  assert.equal(buildDestinationPath("raw.mp4", "/out/1080p", it, "1080P", "video", true).replace(/\\/g, "/"), "/out/1080p/01-opening-reveal.mp4");
+  assert.equal(buildDestinationPath("raw.mp4", "/out", it, "1080P", "video", false).replace(/\\/g, "/"), "/out/01-opening-reveal-1080p.mp4");
 });

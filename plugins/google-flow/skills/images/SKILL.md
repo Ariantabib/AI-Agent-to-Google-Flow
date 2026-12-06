@@ -120,10 +120,11 @@ folder — a grid of all images with their names; hovering shows each prompt). O
 | `open [--project …]` | Open the configured Flow project; reports composer settings |
 | `init …` | Write `flow-images.config.json` |
 | `config` | Print the resolved config |
-| `run <dir> [--retry]` | Full batched run (resumable; supports `--mode image\|video`) |
+| `generate <dir>` | Stage A: generate all prompts in batches and verify in Flow WITHOUT downloading yet (use `--batch 5 --wait 45` for video) |
+| `run <dir> [--retry]` | Full batched run (resumable; supports `--mode image\|video`, `--no-download`) |
 | `batch <dir>` | One batch only |
-| `collect <dir>` | Download finished images or videos of the run without submitting |
-| `upscale <dir> --size 2K\|4K\|1080p` | Download finished items again at 2K/4K (images) or 1080p/4K (videos), one by one |
+| `collect <dir> [--out-dir <d>]` | Stage B: download finished items (optionally into a separate `720p/` folder) without submitting |
+| `upscale <dir> --size 2K\|4K\|1080p [--out-dir <d>]` | Stage C: download finished items again at 2K/4K (images) or 1080p/4K (videos), optionally into a separate `1080p/` folder |
 | `gallery <dir>` | Rebuild `index.html` (supports both images and playable video cards) |
 | `inspect [--shot f.png]` | Dump Flow's current UI (for fixing selector drift) |
 

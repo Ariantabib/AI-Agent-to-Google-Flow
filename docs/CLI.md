@@ -53,6 +53,9 @@ Writes `flow-images.config.json` in the current folder (or `--config <file>`) fr
 ### `config`
 Prints `{ path, config }` after applying options.
 
+### `generate <run-dir> [--retry] [--wait <sec>]`
+Generates every prompt in batches and verifies rendered tiles in Flow via *Reuse prompt* **without downloading yet** (storing `mediaId` and `status: "rendered"` in `manifest.json`). On any failed tile, reloads Flow, re-verifies rendered tiles so nothing is duplicated or skipped, and retries missing items in subsequent batches. Ideal as Stage A of a 3-stage video workflow before `collect --size 720p --out-dir ./720p` (Stage B) and `upscale --size 1080p --out-dir ./1080p` (Stage C).
+
 ### `run <run-dir> [--retry]`
 Generates every item of `<run-dir>/prompts.json` in batches; resumable. On a resumed run it returns to the Flow
 project stored in `manifest.json`. `--retry` gives items that used up their attempts a fresh set.
@@ -96,6 +99,9 @@ Does not start Chrome. Use it to update selectors after a Flow UI change.
 | `--resolution <r>` | Video generation resolution: `360p`, `720p` |
 | `--duration <sec>` | Video clip length: `3`–`15` seconds (e.g. `10` or `10s`) |
 | `--size <s>` | Download size: images `1K` (default), `2K`, `4K`; videos `720p` (default), `1080p`, `4K`, `original` |
+| `--out-dir <dir>` | Save downloaded/upscaled files into a separate folder (clean matching filenames, keeps 720p & 1080p separate) |
+| `--wait <sec>` | Minimum wait after submitting each batch before checking tiles (default 45s for video `generate`) |
+| `--no-download` | Skip downloading during `run`/`batch` (same as `generate`) |
 | `--batch <n>` | Prompts per batch, 1–20 (default 10; keep small for credit-bearing video runs) |
 | `--attempts <n>` | Tries per prompt (default 3) |
 | `--port <n>` | Chrome remote-debugging port (default 9333) |

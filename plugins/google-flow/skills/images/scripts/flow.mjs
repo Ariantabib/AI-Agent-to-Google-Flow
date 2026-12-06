@@ -35,10 +35,11 @@ Commands
   open                  Open the Flow project from the config (or --project) and report its state
   init                  Write ${CONFIG_NAME} in the current folder from the options below
   config                Print the resolved configuration
-  run <run-dir>         Generate every prompt in <run-dir>/prompts.json, batch by batch (resumable)
+  generate <run-dir>    Stage A: generate all prompts in batches and verify in Flow WITHOUT downloading yet
+  run <run-dir>         Generate and download every prompt in <run-dir>/prompts.json, batch by batch (resumable)
   batch <run-dir>       Same as run, but only one batch
-  collect <run-dir>     Download finished items of the run without submitting anything
-  upscale <run-dir>     Download finished items again at higher size (--size 2K|4K for images, --size 1080p|4K for videos)
+  collect <run-dir>     Stage B: download finished items of the run (optionally into --out-dir <folder>) without submitting
+  upscale <run-dir>     Stage C: upscale & download finished items at --size 2K|4K|1080p (optionally into --out-dir <folder>)
   gallery <run-dir>     Rebuild <run-dir>/index.html
   inspect               Dump Flow's current buttons/radios/tiles (and --shot <file.png>) to fix UI changes
 
@@ -53,7 +54,10 @@ Options
   --resolution <r>      Video generation resolution: 360p | 720p
   --duration <sec>      Video length: 3..15 seconds (e.g. 10 or 10s)
   --size <s>            Download size: images 1K|2K|4K (default 1K); videos 720p|1080p|4K|original (default 720p)
-  --batch <n>           Prompts per batch (default 10)
+  --out-dir <dir>       Save downloaded/upscaled files into a separate folder (e.g. ./720p or ./1080p)
+  --wait <sec>          Minimum seconds to wait after submitting each batch (default 45s for video generate)
+  --no-download         Skip downloading during run/batch (same as \`generate\`)
+  --batch <n>           Prompts per batch (default 10; 5 recommended for video generate)
   --attempts <n>        Tries per prompt before giving up (default 3)
   --retry               Give items that ran out of attempts a fresh set of tries
   --topic <text>        Project topic (init)
@@ -124,7 +128,6 @@ async function needPlaywright() {
   if (!(await playwrightAvailable())) throw new Error("playwright-core is not installed yet. Run: node flow.mjs setup");
 }
 
-// Connects to the Flow Chrome, checks sign-in and opens `project` (latest | new | current | URL).
 async function openSession(config, project = config.flowProject ?? "latest") {
   await needPlaywright();
   const s = await connect({ port: config.cdpPort, profile: config.chromeProfile });
@@ -264,6 +267,7 @@ async function main() {
       return;
     }
 
+    case "generate":
     case "run":
     case "batch":
     case "collect": {
@@ -275,7 +279,10 @@ async function main() {
       const manifest = loadManifest(runDir, items);
       if (args.retry) for (const it of items) if (!["done", "rendered"].includes(manifest.items[it.id].status)) manifest.items[it.id].attempts = 0;
       manifest.save();
-      log(`${items.length} ${config.mode} prompt(s), batch size ${config.batchSize}, run folder ${runDir}`);
+      const outDir = typeof args["out-dir"] === "string" ? resolve(args["out-dir"]) : null;
+      const download = command === "generate" || args["no-download"] ? false : true;
+      const batchWaitMs = args.wait && args.wait !== true ? Number(args.wait) * 1000 : null;
+      log(`${items.length} ${config.mode} prompt(s), batch size ${config.batchSize}, ${download ? "download enabled" : "generate-only (no download)"}, run folder ${runDir}`);
       const project = (args.project && args.project !== true ? args.project : null) ?? manifest.project ?? config.flowProject;
       const { browser, page } = await openSession(config, project);
       const summary = await run({
@@ -284,18 +291,21 @@ async function main() {
         items,
         manifest,
         runDir,
+        outDir,
         config,
         maxBatches: command === "batch" ? 1 : Infinity,
         submit: command !== "collect",
+        download,
+        batchWaitMs,
       });
-      log(`done: ${summary.done}/${summary.total}${summary.stopped ? ` — stopped: ${summary.stopped}` : ""}`);
-      log(`gallery: ${summary.gallery}`);
+      log(`${download ? "done" : "rendered"}: ${download ? summary.done : summary.rendered + summary.done}/${summary.total}${summary.stopped ? ` — stopped: ${summary.stopped}` : ""}`);
+      if (download) log(`gallery: ${summary.gallery}`);
       result(summary);
       return;
     }
 
     case "upscale": {
-      if (!target) throw new Error("Usage: node flow.mjs upscale <run-dir> --size 2K|4K|1080p");
+      if (!target) throw new Error("Usage: node flow.mjs upscale <run-dir> --size 2K|4K|1080p [--out-dir <folder>]");
       const runDir = resolve(target);
       const { config } = resolvedConfig();
       const mediaKind = config.mode === "video" ? "video" : "img";
@@ -304,11 +314,12 @@ async function main() {
       }
       const items = loadPrompts(runDir);
       const manifest = loadManifest(runDir, items);
-      if (!manifest.project) throw new Error("This run has no Flow project yet. Use `run` first.");
+      if (!manifest.project) throw new Error("This run has no Flow project yet. Use `generate` or `run` first.");
+      const outDir = typeof args["out-dir"] === "string" ? resolve(args["out-dir"]) : null;
       const { browser, page } = await openSession(config, manifest.project);
-      const summary = await upscaleRun({ browser, page, items, manifest, runDir, size: config.downloadSize, mode: config.mode });
+      const summary = await upscaleRun({ browser, page, items, manifest, runDir, outDir, size: config.downloadSize, mode: config.mode });
       const gallery = writeGallery(runDir, items, manifest, { title: config.topic || "Flow media", aspectRatio: config.aspectRatio });
-      result({ runDir, mode: config.mode, size: config.downloadSize, ...summary, gallery });
+      result({ runDir, outDir: outDir || runDir, mode: config.mode, size: config.downloadSize, ...summary, gallery });
       return;
     }
 

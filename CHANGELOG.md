@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 (2026-12-06)
+
+- **3-stage video workflow (`generate` → `collect --out-dir` → `upscale --out-dir`):**
+  - New `generate <run-dir>` command (and `--no-download` / `--wait <sec>`): submits batches (e.g. `--batch 5 --wait 45`), verifies every rendered tile via *Reuse prompt* without downloading yet, refreshes Flow on any error, re-checks post-refresh so nothing is missed or duplicated, and tracks all `mediaId`s in `manifest.json`.
+  - New `--out-dir <folder>` option on `collect` and `upscale` with per-resolution `filesBySize` tracking so `720p` originals and `1080p` upscales download cleanly into separate folders with identical shot names for side-by-side quality comparison.
+  - Added grid auto-scrolling (`locateTile`) so large 50–80+ clip Flow projects reliably match and download every tile.
+
 ## 1.2.0 (2026-12-06)
 
 - **Video generation (Text to Video):** Added `--mode video` (`--submode ingredients|frames`, `--model "Omni 1.2 Flash"` / Veo models, `--resolution 360p|720p`, `--duration 3..15s`, `--size 720p|1080p|4K|original`).
