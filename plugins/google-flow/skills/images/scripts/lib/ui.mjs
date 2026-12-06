@@ -336,7 +336,7 @@ export async function readTiles(page) {
         const isVideoTile = Boolean(videoEl) || /\bplay_circle\b/.test(text) || Boolean(t.querySelector("img.thumbnail"));
         let mediaId = directMedia?.getAttribute("data-media-id") ?? null;
         if (!mediaId && asbMedia) {
-          const m = (asbMedia.getAttribute("src") || "").match(/\/asb\/([^/?#]{12,40})/);
+          const m = (asbMedia.getAttribute("src") || "").match(/\/asb\/([^/?#]{12,64})/);
           if (m) mediaId = `asb:${m[1]}`;
         }
         const kind = directMedia ? directMedia.tagName.toLowerCase() : mediaId ? (isVideoTile ? "video" : "img") : null;
@@ -364,21 +364,83 @@ const tileById = (page, mediaId) =>
     ? page.locator(`${SEL.tile}:has([src*="/asb/${mediaId.slice(4)}"])`).first()
     : page.locator(`${SEL.tile}:has([data-media-id="${mediaId}"])`).first();
 
-// For large projects (50+ clips), scrolls the page/grid until the target tile is mounted in DOM.
+const GRID_SCROLL_SEL = ".cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, main.aisandbox-content";
+
+export async function scrollGridTo(page, y) {
+  return page.evaluate(
+    ({ sel, targetY }) => {
+      const el = document.querySelector(sel) || document.scrollingElement || document.documentElement;
+      if (!el) return { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.max(0, Math.min(targetY, maxTop));
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+    },
+    { sel: GRID_SCROLL_SEL, targetY: y },
+  );
+}
+
+export async function scrollGridTop(page) {
+  await scrollGridTo(page, 0).catch(() => {});
+  await sleep(300);
+}
+
+// Collects tiles across the entire virtualized CDK scroll grid (used when resuming or scanning 50+ clip projects).
+export async function readAllTiles(page) {
+  const byId = new Map();
+  const extras = [];
+  let info = await scrollGridTo(page, 0);
+  await sleep(350);
+  for (let step = 0; step < 80; step++) {
+    const slice = await readTiles(page);
+    for (const t of slice) {
+      if (t.mediaId) {
+        if (!byId.has(t.mediaId)) byId.set(t.mediaId, t);
+      } else {
+        extras.push(t);
+      }
+    }
+    if (info.scrollTop + info.clientHeight >= info.scrollHeight - 4) break;
+    const nextY = info.scrollTop + Math.max(300, Math.round(info.clientHeight * 0.65));
+    const prevTop = info.scrollTop;
+    info = await scrollGridTo(page, nextY);
+    if (info.scrollTop <= prevTop) break;
+    await sleep(350);
+  }
+  await scrollGridTop(page);
+  return [...byId.values(), ...extras];
+}
+
+// For large projects (50+ clips in CDK virtual scroll), scrolls the grid container until the target tile is mounted in DOM.
 async function locateTile(page, mediaId) {
   const tile = tileById(page, mediaId);
   if ((await tile.count()) > 0) return tile;
-  for (let step = 0; step < 25; step++) {
-    await page.mouse.wheel(0, 750).catch(() => {});
-    await sleep(300);
-    if ((await tile.count()) > 0) return tile;
-  }
-  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
-  for (let step = 0; step < 25; step++) {
-    await page.mouse.wheel(0, 750).catch(() => {});
-    await sleep(300);
-    if ((await tile.count()) > 0) return tile;
-  }
+
+  const scanFrom = async (startY) => {
+    let info = await scrollGridTo(page, startY);
+    await sleep(320);
+    if ((await tile.count()) > 0) return true;
+    for (let step = 0; step < 80; step++) {
+      if (info.scrollTop + info.clientHeight >= info.scrollHeight - 4) break;
+      const nextY = info.scrollTop + Math.max(300, Math.round(info.clientHeight * 0.65));
+      const prevTop = info.scrollTop;
+      info = await scrollGridTo(page, nextY);
+      await sleep(320);
+      if ((await tile.count()) > 0) return true;
+      if (info.scrollTop <= prevTop) break;
+    }
+    return false;
+  };
+
+  // First try scrolling down from current scroll position (fast when iterating tiles sequentially)
+  const cur = await page
+    .evaluate((sel) => {
+      const el = document.querySelector(sel) || document.scrollingElement || document.documentElement;
+      return el ? el.scrollTop : 0;
+    }, GRID_SCROLL_SEL)
+    .catch(() => 0);
+  if (await scanFrom(cur)) return tile;
+  if (cur > 0 && (await scanFrom(0))) return tile;
   return tile;
 }
 

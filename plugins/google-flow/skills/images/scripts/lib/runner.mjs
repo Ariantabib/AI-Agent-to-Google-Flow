@@ -12,11 +12,13 @@ import {
   isUpscaleSize,
   normalize,
   pause,
+  readAllTiles,
   readCredits,
   readTilePrompt,
   readTiles,
   reload,
   routeDownloads,
+  scrollGridTop,
   settle,
   submitPrompt,
 } from "./ui.mjs";
@@ -165,14 +167,16 @@ export async function upscaleRun({ browser, page, items, manifest, runDir, outDi
 }
 
 // Matches newly rendered tiles in Flow to items via "Reuse prompt" WITHOUT downloading yet (Stage A).
-export async function verifyRendered(page, { items, manifest, mediaKind = "img" }) {
+export async function verifyRendered(page, { items, manifest, mediaKind = "img", scanAll = false }) {
   const ignore = new Set(manifest.ignoreByProject?.[manifest.project] ?? []);
   const mapped = new Set();
   for (const s of Object.values(manifest.items)) {
     if (s.mediaId) mapped.add(s.mediaId);
     if (s.renderedId) mapped.add(s.renderedId);
   }
-  const tiles = (await readTiles(page)).filter((t) => t.mediaId && t.kind === mediaKind && !ignore.has(t.mediaId) && !mapped.has(t.mediaId));
+  if (!scanAll) await scrollGridTop(page);
+  const allTiles = scanAll ? await readAllTiles(page) : await readTiles(page);
+  const tiles = allTiles.filter((t) => t.mediaId && t.kind === mediaKind && !ignore.has(t.mediaId) && !mapped.has(t.mediaId));
   let matched = 0;
   for (const t of tiles) {
     let text;
@@ -242,7 +246,10 @@ export async function collect(page, { items, manifest, runDir, outDir = null, in
     if (s.mediaId) mapped.add(s.mediaId);
     if (s.renderedId) mapped.add(s.renderedId);
   }
-  const tiles = (await readTiles(page)).filter((t) => t.mediaId && t.kind === mediaKind && !ignore.has(t.mediaId) && !mapped.has(t.mediaId));
+  const needMore = items.some((it) => !["done", "rendered"].includes(manifest.items[it.id].status));
+  const tiles = needMore
+    ? (await readAllTiles(page)).filter((t) => t.mediaId && t.kind === mediaKind && !ignore.has(t.mediaId) && !mapped.has(t.mediaId))
+    : [];
   for (const t of tiles) {
     let text;
     try {
@@ -325,7 +332,7 @@ export async function run({
     const resumed = await collect(page, into);
     if (resumed) log(`recovered ${resumed} finished ${mediaKind === "video" ? "video(s)" : "image(s)"} from an earlier session`);
   } else {
-    const verified = await verifyRendered(page, { items, manifest, mediaKind });
+    const verified = await verifyRendered(page, { items, manifest, mediaKind, scanAll: true });
     if (verified) log(`verified ${verified} already-rendered ${mediaKind === "video" ? "video(s)" : "image(s)"} in Flow`);
   }
 
@@ -390,8 +397,8 @@ export async function run({
         log(`  refreshing Flow tab (${failedTiles} failed tile(s), ${missingInBatch.length} unverified in batch)${unusual ? ' ["unusual activity"]' : ""}…`);
         await reload(page);
         await pause(unusual ? 60_000 : 12_000, unusual ? 90_000 : 18_000);
-        // Re-check after reload so nothing that finished late gets duplicated!
-        await verifyRendered(page, { items, manifest, mediaKind });
+        // Re-check after reload across full grid so nothing that finished late gets duplicated!
+        await verifyRendered(page, { items, manifest, mediaKind, scanAll: true });
         tiles = await readTiles(page);
         failedTiles = tiles.filter((t) => t.failed).length;
         unusual = unusual || tiles.some((t) => t.unusual);
