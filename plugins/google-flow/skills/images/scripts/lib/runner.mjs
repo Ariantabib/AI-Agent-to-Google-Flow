@@ -161,6 +161,7 @@ export async function upscaleRun({ browser, page, items, manifest, runDir, outDi
       failed.push(it.id);
       log(`  failed: ${e.message}`);
       await reload(page).catch(() => {});
+      await routeDownloads(browser, inbox).catch(() => {});
       if (++bad >= UPSCALE_GIVE_UP) {
         stopped = `Stopped: ${bad} items in a row failed. Try again later.`;
         break;
@@ -214,7 +215,7 @@ export async function verifyRendered(page, { items, manifest, mediaKind = "img",
 
 // Downloads every finished tile belonging to this run that has not yet been downloaded at `size`.
 // If items were already verified in Stage A (`status === "rendered"` with `mediaId`), downloads them cleanly in item order!
-export async function collect(page, { items, manifest, runDir, outDir = null, inbox, size = "1K", mediaKind = "img", health = { bad: 0 } }) {
+export async function collect(page, { browser = null, items, manifest, runDir, outDir = null, inbox, size = "1K", mediaKind = "img", health = { bad: 0 } }) {
   const normSize = String(size || baseSizeFor(mediaKind)).toUpperCase();
   const destDir = outDir || runDir;
   const separateDir = Boolean(outDir && outDir !== runDir);
@@ -243,6 +244,7 @@ export async function collect(page, { items, manifest, runDir, outDir = null, in
       Object.assign(st, { status: "rendered", mediaId, renderedId: mediaId, error: e.message });
       log(`  download failed for ${it.id}: ${e.message} (reloading Flow to cancel any in-flight fetch)`);
       await reload(page).catch(() => {});
+      if (browser) await routeDownloads(browser, inbox).catch(() => {});
     }
     manifest.save();
     await pause(900, 1600);
@@ -312,7 +314,7 @@ export async function run({
     mkdirSync(inbox, { recursive: true });
     await routeDownloads(browser, inbox);
   }
-  const into = { items, manifest, runDir, outDir, inbox, size: downloadSize, mediaKind, health: { bad: 0 } };
+  const into = { browser, items, manifest, runDir, outDir, inbox, size: downloadSize, mediaKind, health: { bad: 0 } };
   const rendered = (it) => manifest.items[it.id].status === "rendered";
 
   manifest.project = page.url().match(/^https:\/\/[^/]+\/project\/[0-9a-f-]{36}/)?.[0] ?? page.url();

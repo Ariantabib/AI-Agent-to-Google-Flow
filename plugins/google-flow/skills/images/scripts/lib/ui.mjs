@@ -560,7 +560,8 @@ export async function readTilePrompt(page, mediaId) {
 
 // Sends Chrome's downloads to `dir` for this session (Flow Chrome profile only).
 export async function routeDownloads(browser, dir) {
-  const cdp = await browser.newBrowserCDPSession();
+  const cdp = browser._flowDownloadCdp ?? (await browser.newBrowserCDPSession());
+  browser._flowDownloadCdp = cdp;
   await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir, eventsEnabled: true });
 }
 
@@ -612,14 +613,27 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
   const upscale = isUpscaleSize(normSize, mediaKind);
   const isAsb = String(mediaId || "").startsWith("asb:");
   const before = new Set(finished(inbox));
+  let capturedUuid8 = null;
+  const onReq = (req) => {
+    const m = req.url().match(/flow-content\.google\/(?:video|image)\/([0-9a-f]{8})-[0-9a-f-]{27}/i);
+    if (m) capturedUuid8 = m[1].toLowerCase();
+  };
+  page.on("request", onReq);
+
   const arrived = () =>
     finished(inbox).find((f) => {
       if (statSync(join(inbox, f)).size <= 0) return false;
+      if (capturedUuid8) {
+        return f.toLowerCase().includes(capturedUuid8) && (mediaKind === "video" ? /\.(mp4|webm|mov|gif)$/i.test(f) : true);
+      }
       if (isAsb) return !before.has(f) && (mediaKind === "video" ? /\.(mp4|webm|mov|gif)$/i.test(f) : true);
       return isDownloadOf(f, mediaId, normSize);
     });
   const early = isAsb ? null : arrived(); // a slow upscale from an earlier try may have landed meanwhile
-  if (early) return join(inbox, early);
+  if (early) {
+    page.off("request", onReq);
+    return join(inbox, early);
+  }
 
   // An old "Upscaling failed!" message must not be mistaken for this download's result.
   const failure = page.locator(SEL.snackbar).filter({ hasText: SEL.upscaleFailed });
@@ -656,6 +670,7 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
     }
     // If !hasSubmenu && !upscale, clicking Download directly triggers the original/720p download.
   } catch (e) {
+    page.off("request", onReq);
     await closeMenus(page);
     throw e;
   }
@@ -663,32 +678,36 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
   const start = Date.now();
   const limit = upscale
     ? mediaKind === "video"
-      ? 20 * 60_000
+      ? 25 * 60_000
       : 5 * 60_000
     : mediaKind === "video"
-      ? 10 * 60_000
+      ? 15 * 60_000
       : 90_000;
   let nextTick = mediaKind === "video" ? 30_000 : 15_000;
   let lastSize = 0, stable = 0;
-  while (Date.now() - start < limit) {
-    await sleep(500);
-    const f = arrived();
-    if (f) {
-      // Chrome may still be finishing the file: take it only once its size has stopped changing.
-      const bytes = statSync(join(inbox, f)).size;
-      stable = bytes === lastSize ? stable + 1 : 0;
-      lastSize = bytes;
-      if (stable >= 2) return join(inbox, f);
-      continue;
+  try {
+    while (Date.now() - start < limit) {
+      await sleep(500);
+      const f = arrived();
+      if (f) {
+        // Chrome may still be finishing the file: take it only once its size has stopped changing.
+        const bytes = statSync(join(inbox, f)).size;
+        stable = bytes === lastSize ? stable + 1 : 0;
+        lastSize = bytes;
+        if (stable >= 2) return join(inbox, f);
+        continue;
+      }
+      if (upscale && (await failure.first().isVisible().catch(() => false))) throw new UpscaleError(`Flow could not upscale to ${normSize}`);
+      if (Date.now() - start >= nextTick) {
+        onWait?.(Math.round((Date.now() - start) / 1000));
+        nextTick += mediaKind === "video" ? 30_000 : 15_000;
+      }
     }
-    if (upscale && (await failure.first().isVisible().catch(() => false))) throw new UpscaleError(`Flow could not upscale to ${normSize}`);
-    if (Date.now() - start >= nextTick) {
-      onWait?.(Math.round((Date.now() - start) / 1000));
-      nextTick += mediaKind === "video" ? 30_000 : 15_000;
-    }
+    if (upscale) throw new UpscaleError(`The ${normSize} upscale did not arrive within ${limit / 60_000} min`);
+    throw new Error(`Download did not arrive within ${Math.round(limit / 1000)} s.`);
+  } finally {
+    page.off("request", onReq);
   }
-  if (upscale) throw new UpscaleError(`The ${normSize} upscale did not arrive within ${limit / 60_000} min`);
-  throw new Error(`Download did not arrive within ${Math.round(limit / 1000)} s.`);
 }
 
 export async function reload(page) {
