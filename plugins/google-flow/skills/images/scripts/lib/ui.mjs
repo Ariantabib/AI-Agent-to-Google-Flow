@@ -518,9 +518,13 @@ async function locateTile(page, mediaId, { prompt = null } = {}) {
   throw new Error(`Tile ${String(mediaId || prompt || "unknown").slice(0, 32)}… was not found after scrolling the project grid.`);
 }
 
-async function hover(page, tile) {
+async function centerTile(page, tile) {
   await tile.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" })).catch(() => tile.scrollIntoViewIfNeeded());
   await sleep(250);
+}
+
+async function hover(page, tile) {
+  await centerTile(page, tile);
   const box = await tile.boundingBox();
   if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 });
   await pause(500, 800);
@@ -622,7 +626,9 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
   await failure.first().waitFor({ state: "hidden", timeout: 10_000 }).catch(() => {});
 
   const tile = await locateTile(page, mediaId, { prompt });
-  await hover(page, tile);
+  // For videos, avoid long hover before right-click so Flow does not auto-stream a preview video competing for bandwidth.
+  if (mediaKind === "video") await centerTile(page, tile);
+  else await hover(page, tile);
   await tile.click({ button: "right" });
   const item = page.getByRole("menuitem", { name: SEL.downloadItem });
   const sizeRe = SEL.sizeItem[normSize] ?? new RegExp(`^\\s*${esc(normSize)}`, "i");
@@ -655,8 +661,14 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
   }
 
   const start = Date.now();
-  const limit = upscale ? (mediaKind === "video" ? 12 * 60_000 : 5 * 60_000) : 90_000;
-  let nextTick = 15_000;
+  const limit = upscale
+    ? mediaKind === "video"
+      ? 20 * 60_000
+      : 5 * 60_000
+    : mediaKind === "video"
+      ? 10 * 60_000
+      : 90_000;
+  let nextTick = mediaKind === "video" ? 30_000 : 15_000;
   let lastSize = 0, stable = 0;
   while (Date.now() - start < limit) {
     await sleep(500);
@@ -672,11 +684,11 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
     if (upscale && (await failure.first().isVisible().catch(() => false))) throw new UpscaleError(`Flow could not upscale to ${normSize}`);
     if (Date.now() - start >= nextTick) {
       onWait?.(Math.round((Date.now() - start) / 1000));
-      nextTick += 15_000;
+      nextTick += mediaKind === "video" ? 30_000 : 15_000;
     }
   }
   if (upscale) throw new UpscaleError(`The ${normSize} upscale did not arrive within ${limit / 60_000} min`);
-  throw new Error(`Download did not arrive within ${limit / 1000} s.`);
+  throw new Error(`Download did not arrive within ${Math.round(limit / 1000)} s.`);
 }
 
 export async function reload(page) {

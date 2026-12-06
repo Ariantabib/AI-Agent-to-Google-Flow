@@ -98,7 +98,12 @@ async function save(page, mediaId, it, { destDir, separateDir, inbox, size, medi
     }
   }
   const fb = baseSizeFor(mediaKind);
-  const file = await downloadTile(page, mediaId, inbox, { size: fb, mediaKind, prompt: it.prompt });
+  const file = await downloadTile(page, mediaId, inbox, {
+    size: fb,
+    mediaKind,
+    prompt: it.prompt,
+    onWait: (s) => log(`  still downloading ${fb} (${s}s)`),
+  });
   return { file: store(file, destDir, it, fb, mediaKind, separateDir), size: fb, error: wantUpscale ? `${norm} upscale failed` : null };
 }
 
@@ -155,6 +160,7 @@ export async function upscaleRun({ browser, page, items, manifest, runDir, outDi
     } catch (e) {
       failed.push(it.id);
       log(`  failed: ${e.message}`);
+      await reload(page).catch(() => {});
       if (++bad >= UPSCALE_GIVE_UP) {
         stopped = `Stopped: ${bad} items in a row failed. Try again later.`;
         break;
@@ -235,7 +241,8 @@ export async function collect(page, { items, manifest, runDir, outDir = null, in
       log(`  saved ${it.id}-${it.name} (${got.size})`);
     } catch (e) {
       Object.assign(st, { status: "rendered", mediaId, renderedId: mediaId, error: e.message });
-      log(`  download failed for ${it.id}: ${e.message}`);
+      log(`  download failed for ${it.id}: ${e.message} (reloading Flow to cancel any in-flight fetch)`);
+      await reload(page).catch(() => {});
     }
     manifest.save();
     await pause(900, 1600);
