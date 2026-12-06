@@ -52,11 +52,11 @@ const UPSCALE_TRIES = 3;
 
 const baseSizeFor = (mediaKind) => (mediaKind === "video" ? "720P" : "1K");
 
-async function downloadUpscaled(page, mediaId, inbox, size, mediaKind) {
+async function downloadUpscaled(page, mediaId, inbox, size, mediaKind, prompt = null) {
   for (let n = 1; ; n++) {
     try {
       log(`  ${size} upscale${n > 1 ? ` (try ${n}/${UPSCALE_TRIES})` : ""}…`);
-      return await downloadTile(page, mediaId, inbox, { size, mediaKind, onWait: (s) => log(`  still upscaling (${s}s)`) });
+      return await downloadTile(page, mediaId, inbox, { size, mediaKind, prompt, onWait: (s) => log(`  still upscaling (${s}s)`) });
     } catch (e) {
       if (!(e instanceof UpscaleError) || n >= UPSCALE_TRIES) throw e;
       log(`  ${e.message}; trying again shortly`);
@@ -86,7 +86,7 @@ async function save(page, mediaId, it, { destDir, separateDir, inbox, size, medi
   const wantUpscale = isUpscaleSize(norm, mediaKind);
   if (wantUpscale && health.bad < UPSCALE_GIVE_UP) {
     try {
-      const file = await downloadUpscaled(page, mediaId, inbox, norm, mediaKind);
+      const file = await downloadUpscaled(page, mediaId, inbox, norm, mediaKind, it.prompt);
       health.bad = 0;
       return { file: store(file, destDir, it, norm, mediaKind, separateDir), size: norm, error: null };
     } catch (e) {
@@ -98,7 +98,7 @@ async function save(page, mediaId, it, { destDir, separateDir, inbox, size, medi
     }
   }
   const fb = baseSizeFor(mediaKind);
-  const file = await downloadTile(page, mediaId, inbox, { size: fb, mediaKind });
+  const file = await downloadTile(page, mediaId, inbox, { size: fb, mediaKind, prompt: it.prompt });
   return { file: store(file, destDir, it, fb, mediaKind, separateDir), size: fb, error: wantUpscale ? `${norm} upscale failed` : null };
 }
 
@@ -144,7 +144,7 @@ export async function upscaleRun({ browser, page, items, manifest, runDir, outDi
     const mediaId = st.mediaId || st.renderedId;
     log(`${it.id}-${it.name}`);
     try {
-      const file = await downloadUpscaled(page, mediaId, inbox, normSize, mediaKind);
+      const file = await downloadUpscaled(page, mediaId, inbox, normSize, mediaKind, it.prompt);
       const stored = store(file, destDir, it, normSize, mediaKind, separateDir);
       st.filesBySize = { ...(st.filesBySize ?? {}), [normSize]: stored };
       Object.assign(st, { status: "done", mediaId, renderedId: null, file: stored, size: normSize, error: null });
@@ -179,12 +179,14 @@ export async function verifyRendered(page, { items, manifest, mediaKind = "img",
   const tiles = allTiles.filter((t) => t.mediaId && t.kind === mediaKind && !ignore.has(t.mediaId) && !mapped.has(t.mediaId));
   let matched = 0;
   for (const t of tiles) {
-    let text;
-    try {
-      text = await readTilePrompt(page, t.mediaId);
-    } catch (e) {
-      log(`  could not read prompt of "${t.title ?? t.mediaId}": ${e.message}`);
-      continue;
+    let text = t.promptText;
+    if (!text) {
+      try {
+        text = await readTilePrompt(page, t.mediaId);
+      } catch (e) {
+        log(`  could not read prompt of "${t.title ?? t.mediaId}": ${e.message}`);
+        continue;
+      }
     }
     const it = matchItem(text, items, manifest);
     if (!it) {

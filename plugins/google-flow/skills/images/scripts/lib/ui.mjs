@@ -344,6 +344,8 @@ export async function readTiles(page) {
           [...t.querySelectorAll("button[aria-label]")].map((b) => b.getAttribute("aria-label")).find((l) => l && !chrome.test(l)) ??
           t.getAttribute("aria-label") ??
           null;
+        const bc = t.closest(".batch-container, .virtual-item-container");
+        const promptText = bc?.querySelector(".prompt-text")?.textContent?.replace(/\s+/g, " ").trim() || null;
         return {
           index,
           mediaId,
@@ -352,6 +354,7 @@ export async function readTiles(page) {
           failed: failed.test(text),
           unusual: unusual.test(text),
           title,
+          promptText,
         };
       });
     },
@@ -364,20 +367,27 @@ const tileById = (page, mediaId) =>
     ? page.locator(`${SEL.tile}:has([src*="/asb/${mediaId.slice(4)}"])`).first()
     : page.locator(`${SEL.tile}:has([data-media-id="${mediaId}"])`).first();
 
-const GRID_SCROLL_SEL = ".cdk-virtual-scrollable.page-container, .cdk-virtual-scrollable, main.aisandbox-content";
-
 export async function scrollGridTo(page, y) {
-  return page.evaluate(
-    ({ sel, targetY }) => {
-      const el = document.querySelector(sel) || document.scrollingElement || document.documentElement;
-      if (!el) return { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
-      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      el.scrollTop = Math.max(0, Math.min(targetY, maxTop));
-      el.dispatchEvent(new Event("scroll", { bubbles: true }));
-      return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
-    },
-    { sel: GRID_SCROLL_SEL, targetY: y },
-  );
+  return page.evaluate((targetY) => {
+    const findScroller = () => {
+      const explicit = document.querySelector(".cdk-virtual-scrollable.page-container") || document.querySelector(".cdk-virtual-scrollable");
+      if (explicit && explicit.scrollHeight > explicit.clientHeight + 10) return explicit;
+      const tile = document.querySelector("flow-grid-tile-container");
+      for (let el = tile?.parentElement; el; el = el.parentElement) {
+        if (el.scrollHeight > el.clientHeight + 20) {
+          const oy = getComputedStyle(el).overflowY;
+          if (oy === "auto" || oy === "scroll" || el === document.scrollingElement) return el;
+        }
+      }
+      return explicit || document.scrollingElement || document.documentElement;
+    };
+    const el = findScroller();
+    if (!el) return { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    el.scrollTop = Math.max(0, Math.min(targetY, maxTop));
+    el.dispatchEvent(new Event("scroll", { bubbles: true }));
+    return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+  }, y);
 }
 
 export async function scrollGridTop(page) {
@@ -391,7 +401,7 @@ export async function readAllTiles(page) {
   const extras = [];
   let info = await scrollGridTo(page, 0);
   await sleep(350);
-  for (let step = 0; step < 80; step++) {
+  for (let step = 0; step < 120; step++) {
     const slice = await readTiles(page);
     for (const t of slice) {
       if (t.mediaId) {
@@ -411,41 +421,106 @@ export async function readAllTiles(page) {
   return [...byId.values(), ...extras];
 }
 
-// For large projects (50+ clips in CDK virtual scroll), scrolls the grid container until the target tile is mounted in DOM.
-async function locateTile(page, mediaId) {
-  const tile = tileById(page, mediaId);
-  if ((await tile.count()) > 0) return tile;
+// Finds a mounted tile in the current DOM slice by stable data-media-id, fresh /asb/ token,
+// or permanent .prompt-text inside its parent .batch-container (immune to /asb/ signed-URL rotation).
+async function matchMountedTile(page, { mediaId = null, prompt = null }) {
+  const normPrompt = prompt ? normalize(prompt) : null;
+  const tag = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const matched = await page.evaluate(
+    ({ tileSel, mediaId, normPrompt, tag }) => {
+      const tiles = [...document.querySelectorAll(tileSel)];
+      for (const t of tiles) t.removeAttribute("data-flow-agent-target");
+      const pick = (el) => {
+        el.setAttribute("data-flow-agent-target", tag);
+        return true;
+      };
+      if (mediaId && !mediaId.startsWith("asb:")) {
+        const hit = tiles.find((t) => t.querySelector(`[data-media-id="${CSS.escape(mediaId)}"]`));
+        if (hit) return pick(hit);
+      }
+      if (mediaId && mediaId.startsWith("asb:")) {
+        const tok = mediaId.slice(4);
+        const hit = tiles.find((t) => [...t.querySelectorAll("[src]")].some((el) => (el.getAttribute("src") || "").includes(`/asb/${tok}`)));
+        if (hit) return pick(hit);
+      }
+      if (normPrompt) {
+        const head = normPrompt.slice(0, 140);
+        const tail = normPrompt.slice(-80);
+        const hit = tiles.find((t) => {
+          const bc = t.closest(".batch-container, .virtual-item-container");
+          const pt = bc?.querySelector(".prompt-text")?.textContent?.replace(/\s+/g, " ").trim() || "";
+          if (!pt) return false;
+          if (pt === normPrompt) return true;
+          return pt.length >= 140 && pt.startsWith(head) && pt.endsWith(tail);
+        });
+        if (hit) return pick(hit);
+      }
+      return false;
+    },
+    { tileSel: SEL.tile, mediaId, normPrompt, tag },
+  );
+  return matched ? page.locator(`${SEL.tile}[data-flow-agent-target="${tag}"]`).first() : null;
+}
 
-  const scanFrom = async (startY) => {
-    let info = await scrollGridTo(page, startY);
-    await sleep(320);
-    if ((await tile.count()) > 0) return true;
-    for (let step = 0; step < 80; step++) {
-      if (info.scrollTop + info.clientHeight >= info.scrollHeight - 4) break;
-      const nextY = info.scrollTop + Math.max(300, Math.round(info.clientHeight * 0.65));
-      const prevTop = info.scrollTop;
-      info = await scrollGridTo(page, nextY);
-      await sleep(320);
-      if ((await tile.count()) > 0) return true;
-      if (info.scrollTop <= prevTop) break;
-    }
-    return false;
+// For large projects (50+ clips in CDK virtual scroll), scrolls the grid container until the target tile is mounted in DOM.
+async function locateTile(page, mediaId, { prompt = null } = {}) {
+  const firstHit = await matchMountedTile(page, { mediaId, prompt });
+  if (firstHit) return firstHit;
+
+  const getCur = () =>
+    page
+      .evaluate(() => {
+        const el =
+          document.querySelector(".cdk-virtual-scrollable.page-container") ||
+          document.querySelector(".cdk-virtual-scrollable") ||
+          document.scrollingElement ||
+          document.documentElement;
+        return el ? { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight } : { scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+      })
+      .catch(() => ({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }));
+
+  const stepSize = (ch) => Math.max(280, Math.round((ch || 800) * 0.55));
+
+  const check = async () => {
+    await sleep(300);
+    return matchMountedTile(page, { mediaId, prompt });
   };
 
-  // First try scrolling down from current scroll position (fast when iterating tiles sequentially)
-  const cur = await page
-    .evaluate((sel) => {
-      const el = document.querySelector(sel) || document.scrollingElement || document.documentElement;
-      return el ? el.scrollTop : 0;
-    }, GRID_SCROLL_SEL)
-    .catch(() => 0);
-  if (await scanFrom(cur)) return tile;
-  if (cur > 0 && (await scanFrom(0))) return tile;
-  return tile;
+  const scanDir = async (startY, dir, maxSteps) => {
+    let info = await scrollGridTo(page, startY);
+    let hit = await check();
+    if (hit) return hit;
+    const delta = stepSize(info.clientHeight) * dir;
+    for (let step = 0; step < maxSteps; step++) {
+      if (dir > 0 && info.scrollTop + info.clientHeight >= info.scrollHeight - 4) break;
+      if (dir < 0 && info.scrollTop <= 0) break;
+      const prevTop = info.scrollTop;
+      info = await scrollGridTo(page, info.scrollTop + delta);
+      hit = await check();
+      if (hit) return hit;
+      if (info.scrollTop === prevTop) break;
+    }
+    return null;
+  };
+
+  const cur = await getCur();
+  // When downloading 01->73 in a newest-first Flow grid, the next shot sits directly ABOVE current scrollTop!
+  if (cur.scrollTop > 0) {
+    const up = await scanDir(Math.max(0, cur.scrollTop - stepSize(cur.clientHeight)), -1, 5);
+    if (up) return up;
+  }
+  const down = await scanDir(cur.scrollTop, 1, 140);
+  if (down) return down;
+  if (cur.scrollTop > 0) {
+    const fromTop = await scanDir(0, 1, 140);
+    if (fromTop) return fromTop;
+  }
+  throw new Error(`Tile ${String(mediaId || prompt || "unknown").slice(0, 32)}… was not found after scrolling the project grid.`);
 }
 
 async function hover(page, tile) {
-  await tile.scrollIntoViewIfNeeded();
+  await tile.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" })).catch(() => tile.scrollIntoViewIfNeeded());
+  await sleep(250);
   const box = await tile.boundingBox();
   if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 });
   await pause(500, 800);
@@ -528,10 +603,10 @@ export const isUpscaleSize = (size, mediaKind = "img") => {
 
 // Right-click -> Download -> size (images: 1K/2K/4K; videos: 720p/Original/1080p/4K).
 // Waits until this exact media has arrived in `inbox`, or Flow reports upscale failure.
-export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKind = "img", onWait } = {}) {
+export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKind = "img", prompt = null, onWait } = {}) {
   const normSize = String(size || (mediaKind === "video" ? "720P" : "1K")).toUpperCase();
   const upscale = isUpscaleSize(normSize, mediaKind);
-  const isAsb = mediaId.startsWith("asb:");
+  const isAsb = String(mediaId || "").startsWith("asb:");
   const before = new Set(finished(inbox));
   const arrived = () =>
     finished(inbox).find((f) => {
@@ -546,7 +621,7 @@ export async function downloadTile(page, mediaId, inbox, { size = "1K", mediaKin
   const failure = page.locator(SEL.snackbar).filter({ hasText: SEL.upscaleFailed });
   await failure.first().waitFor({ state: "hidden", timeout: 10_000 }).catch(() => {});
 
-  const tile = await locateTile(page, mediaId);
+  const tile = await locateTile(page, mediaId, { prompt });
   await hover(page, tile);
   await tile.click({ button: "right" });
   const item = page.getByRole("menuitem", { name: SEL.downloadItem });
