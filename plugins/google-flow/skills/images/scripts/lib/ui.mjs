@@ -93,7 +93,7 @@ export async function isSignedIn(page) {
 export const inProject = (page) => /\/project\/[0-9a-f-]{36}/.test(page.url());
 
 async function waitForComposer(page) {
-  await page.locator(SEL.composer).waitFor({ state: "visible", timeout: 30_000 });
+  await page.locator(SEL.composer).waitFor({ state: "visible", timeout: 60_000 });
 }
 
 // Reads the user's current Flow credit balance from the Account details overlay (never returns/logs PII).
@@ -151,7 +151,7 @@ export async function gotoProject(page, target = "latest") {
     }
   }
   await page.getByRole("button", { name: SEL.newProject }).first().click();
-  await page.waitForURL(/\/project\/[0-9a-f-]{36}/, { timeout: 30_000 });
+  await page.waitForURL(/\/project\/[0-9a-f-]{36}/, { waitUntil: "commit", timeout: 60_000 });
   await waitForComposer(page);
   return page.url();
 }
